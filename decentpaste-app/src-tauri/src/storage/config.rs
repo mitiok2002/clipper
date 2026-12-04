@@ -27,6 +27,17 @@ pub struct AppSettings {
     pub hide_clipboard_content: bool,
     /// Auto-lock timeout in minutes. 0 means never auto-lock.
     pub auto_lock_minutes: u32,
+    /// Send a copy only after it has stayed on the clipboard this long, so
+    /// temporary rewrites (paste as plain text, snippets) are not synced.
+    pub clipboard_settle_ms: u64,
+    /// Skip content marked concealed/transient by other apps (password managers).
+    pub skip_sensitive_content: bool,
+    /// When the clipboard is cleared here, clear it on paired devices too.
+    pub sync_clipboard_clear: bool,
+    /// Sync images (screenshots, copied pictures), not just text.
+    pub sync_images: bool,
+    /// Bundle identifiers of apps whose copies are never synced (macOS).
+    pub ignored_apps: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -40,8 +51,26 @@ impl Default for AppSettings {
             auth_method: None,
             hide_clipboard_content: false,
             auto_lock_minutes: 15,
+            clipboard_settle_ms: 1000,
+            skip_sensitive_content: true,
+            sync_clipboard_clear: true,
+            sync_images: true,
+            ignored_apps: default_ignored_apps(),
         }
     }
+}
+
+fn default_ignored_apps() -> Vec<String> {
+    [
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "com.apple.keychainaccess",
+        "com.apple.Passwords",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 fn get_default_device_name() -> String {

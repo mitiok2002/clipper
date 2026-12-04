@@ -11,11 +11,12 @@ pub const MAX_CLIPBOARD_CONTENT_BYTES: usize = 1024 * 1024;
 
 /// Maximum gossipsub RPC size. libp2p defaults to 64 KiB, which silently capped clipboard
 /// sync far below [`MAX_CLIPBOARD_CONTENT_BYTES`].
-pub const GOSSIPSUB_MAX_TRANSMIT_SIZE: usize = 2 * 1024 * 1024;
+/// Sized for images: [`crate::clipboard::content::MAX_IMAGE_BYTES`] at ~1.4x wire overhead.
+pub const GOSSIPSUB_MAX_TRANSMIT_SIZE: usize = 24 * 1024 * 1024;
 
 /// Serializes `Vec<u8>` as a base64 string rather than a JSON array of decimal numbers.
 /// The array form costs ~3.6 wire bytes per payload byte; base64 costs ~1.34.
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -122,6 +123,9 @@ pub struct ClipboardMessage {
     pub timestamp: DateTime<Utc>,
     pub origin_device_id: String,
     pub origin_device_name: String,
+    /// MIME type of the decrypted content. Absent means text (older peers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

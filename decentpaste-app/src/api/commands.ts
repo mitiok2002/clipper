@@ -130,6 +130,11 @@ export async function setClipboard(content: string): Promise<void> {
   return invoke('set_clipboard', { content });
 }
 
+/** Copies a history entry (text or a recent image) back to the clipboard. */
+export async function copyHistoryEntry(id: string): Promise<void> {
+  return invoke('copy_history_entry', { id });
+}
+
 export async function clearClipboardHistory(): Promise<void> {
   return invoke('clear_clipboard_history');
 }

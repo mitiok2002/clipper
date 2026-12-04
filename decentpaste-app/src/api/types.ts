@@ -31,6 +31,8 @@ export interface ClipboardEntry {
   origin_device_id: string;
   origin_device_name: string;
   is_local: boolean;
+  /** MIME type for images; `content` then holds a short description */
+  content_type?: string;
 }
 
 // Pairing types
@@ -83,6 +85,16 @@ export interface AppSettings {
   hide_clipboard_content: boolean;
   /** Auto-lock timeout in minutes. 0 means never auto-lock */
   auto_lock_minutes: number;
+  /** Send a copy only after it stays on the clipboard this long (ms) */
+  clipboard_settle_ms: number;
+  /** Skip content other apps mark as concealed or transient (passwords) */
+  skip_sensitive_content: boolean;
+  /** Clear the clipboard on paired devices when it is cleared here */
+  sync_clipboard_clear: boolean;
+  /** Sync images (screenshots, copied pictures), not just text */
+  sync_images: boolean;
+  /** Bundle identifiers of apps whose copies are never synced (macOS) */
+  ignored_apps: string[];
 }
 
 // Device info

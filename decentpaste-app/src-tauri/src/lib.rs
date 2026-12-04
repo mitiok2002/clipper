@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android_bridge;
 mod clipboard;
 mod commands;
 mod error;
@@ -15,7 +17,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use clipboard::{ClipboardChange, ClipboardEntry, ClipboardMonitor};
+use clipboard::{ClipContent, ClipboardChange, ClipboardEntry, ClipboardMonitor};
 use network::{ClipboardMessage, NetworkCommand, NetworkEvent, NetworkManager};
 use state::AppState;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -144,6 +146,7 @@ pub fn run() {
             commands::cancel_pairing,
             commands::get_clipboard_history,
             commands::set_clipboard,
+            commands::copy_history_entry,
             commands::clear_clipboard_history,
             commands::get_settings,
             commands::update_settings,
@@ -280,8 +283,13 @@ pub fn run() {
                             *fg = false;
                         }
 
-                        // Clear ready peers (connections will drop when backgrounded)
-                        {
+                        // Clear ready peers (connections will drop when backgrounded),
+                        // unless the Android sync service keeps them alive.
+                        #[cfg(target_os = "android")]
+                        let keeps_connections = android_bridge::is_connected();
+                        #[cfg(not(target_os = "android"))]
+                        let keeps_connections = false;
+                        if !keeps_connections {
                             let mut ready = state.ready_peers.write().await;
                             ready.clear();
                             debug!("Cleared ready peers on background");
@@ -385,6 +393,74 @@ impl Drop for ServicesStartGuard {
 
 /// Mark network services as stopped so a later unlock starts them again.
 /// Called by `lock_vault` after it has torn the services down.
+/// Puts content received from a peer on this device's clipboard (or clears it).
+///
+/// Android: written by the native sync service when connected, which works even
+/// while the UI is in the background. Otherwise mobile queues text until resume.
+async fn apply_received_content(
+    app_handle: &AppHandle,
+    state: &AppState,
+    monitor: &ClipboardMonitor,
+    content: &ClipContent,
+    from_device: &str,
+) {
+    // Prevent echo: register the hash *before* writing, or a poll landing between
+    // the two reads it back as a local change and re-broadcasts it to the sender.
+    let hash = if content.is_clear() {
+        clipboard::monitor::CLEARED_HASH.to_string()
+    } else {
+        content.hash()
+    };
+    monitor.set_last_hash(hash).await;
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        *state.pending_clipboard.write().await = None;
+    }
+
+    #[cfg(target_os = "android")]
+    if android_bridge::is_connected() {
+        let written = match content {
+            ClipContent::Text(t) if t.is_empty() => android_bridge::clear_clipboard(),
+            ClipContent::Text(t) => android_bridge::write_clipboard(t),
+            ClipContent::Image(img) => android_bridge::write_image(img),
+        };
+        if written {
+            debug!("Clipboard written by Android sync service");
+            return;
+        }
+    }
+
+    if content.is_clear() {
+        if let Err(e) = clipboard::monitor::clear_clipboard_content(app_handle) {
+            error!("Failed to clear clipboard: {}", e);
+        }
+        return;
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let is_foreground = *state.is_foreground.read().await;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let is_foreground = true;
+
+    if is_foreground {
+        if let Err(e) = clipboard::monitor::set_clipboard(app_handle, content) {
+            error!("Failed to set clipboard: {}", e);
+        }
+    } else {
+        // Mobile background without the sync service: queue text until resume.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let ClipContent::Text(text) = content {
+            info!("App in background, queuing clipboard from {} (silent)", from_device);
+            *state.pending_clipboard.write().await = Some(PendingClipboard {
+                content: text.clone(),
+                from_device: from_device.to_string(),
+            });
+        }
+    }
+    let _ = (state, from_device);
+}
+
 pub fn mark_services_stopped() {
     SERVICES_STARTED.store(false, Ordering::SeqCst);
 }
@@ -472,8 +548,10 @@ pub async fn start_network_services(
     let clipboard_monitor =
         std::sync::Arc::new(ClipboardMonitor::new(settings.clipboard_poll_interval_ms));
     clipboard_monitor
-        .start(app_handle.clone(), clipboard_tx)
+        .start(app_handle.clone(), state.settings.clone(), clipboard_tx.clone())
         .await;
+    #[cfg(target_os = "android")]
+    android_bridge::start(clipboard_tx.clone(), clipboard_monitor.clone()).await;
     let clipboard_monitor_network = clipboard_monitor.clone();
 
     // Keep a handle so locking the vault can stop the monitor
@@ -513,7 +591,7 @@ pub async fn start_network_services(
                     let mut broadcast_count = 0;
                     for peer in paired_peers.iter() {
                         match security::encrypt_content(
-                            change.content.as_bytes(),
+                            &change.content.wire_bytes(),
                             &peer.shared_secret,
                         ) {
                             Ok(encrypted) => {
@@ -524,6 +602,7 @@ pub async fn start_network_services(
                                     timestamp: Utc::now(),
                                     origin_device_id: identity.device_id.clone(),
                                     origin_device_name: identity.device_name.clone(),
+                                    content_type: change.content.wire_content_type(),
                                 };
 
                                 // 1. Send via gossipsub (fire-and-forget)
@@ -541,7 +620,11 @@ pub async fn start_network_services(
                                 // 2. ALWAYS buffer for this peer (even if they appear online).
                                 // This handles the race condition where peer goes offline
                                 // mid-transmission. Sync ensures eventual delivery.
-                                state.store_buffered_message(&peer.peer_id, msg).await;
+                                // A clear is not buffered: delivered late, it would wipe
+                                // whatever the peer copied in the meantime.
+                                if !change.is_clear() {
+                                    state.store_buffered_message(&peer.peer_id, msg).await;
+                                }
                             }
                             Err(e) => {
                                 error!(
@@ -552,12 +635,15 @@ pub async fn start_network_services(
                         }
                     }
 
-                    if broadcast_count > 0 {
+                    if broadcast_count > 0 && !change.is_clear() {
                         // Add to history (once, not per peer)
-                        let entry = ClipboardEntry::new_local(
-                            change.content,
+                        state.remember_image(&change.content).await;
+                        let entry = ClipboardEntry::for_content(
+                            &change.content,
+                            Utc::now(),
                             &identity.device_id,
                             &identity.device_name,
+                            true,
                         );
                         state.add_clipboard_entry(entry.clone()).await;
 
@@ -1037,72 +1123,47 @@ pub async fn start_network_services(
                         match security::decrypt_content(&msg.encrypted_content, &peer.shared_secret)
                         {
                             Ok(decrypted) => {
-                                if let Ok(content) = String::from_utf8(decrypted) {
-                                    // Verify hash
-                                    let hash = security::hash_content(&content);
-                                    if hash == msg.content_hash {
-                                        decrypted_successfully = true;
-
-                                        // Check if we should queue for background (mobile only)
-                                        #[cfg(any(target_os = "android", target_os = "ios"))]
-                                        let is_foreground = *state.is_foreground.read().await;
-                                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                                        let is_foreground = true;
-
-                                        if is_foreground {
-                                            // Prevent echo: register the hash *before* writing,
-                                            // or a poll landing between the two reads it back as
-                                            // a local change and re-broadcasts it to the sender.
-                                            clipboard_monitor.set_last_hash(hash.clone()).await;
-
-                                            // Update local clipboard directly
-                                            if let Err(e) =
-                                                clipboard::monitor::set_clipboard_content(
-                                                    &app_handle_network,
-                                                    &content,
-                                                )
-                                            {
-                                                error!("Failed to set clipboard: {}", e);
-                                            }
-                                        } else {
-                                            // Mobile background: queue clipboard silently (no notification)
-                                            // Clipboard will be copied when app resumes
-                                            #[cfg(any(target_os = "android", target_os = "ios"))]
-                                            {
-                                                info!(
-                                                    "App in background, queuing clipboard from {} (silent)",
-                                                    msg.origin_device_name
-                                                );
-
-                                                // Store pending clipboard - will be processed on resume
-                                                {
-                                                    let mut pending =
-                                                        state.pending_clipboard.write().await;
-                                                    *pending = Some(PendingClipboard {
-                                                        content: content.clone(),
-                                                        from_device: msg.origin_device_name.clone(),
-                                                    });
-                                                }
-                                            }
-                                        }
-
-                                        // Add to history (always, even for duplicates - moved to front)
-                                        let entry = ClipboardEntry::new_remote(
-                                            content,
-                                            msg.content_hash.clone(),
-                                            msg.timestamp,
-                                            &msg.origin_device_id,
-                                            &msg.origin_device_name,
-                                        );
-                                        state.add_clipboard_entry(entry.clone()).await;
-
-                                        // Emit to frontend
-                                        let _ =
-                                            app_handle_network.emit("clipboard-received", entry);
-
-                                        break;
-                                    }
+                                // Verify hash (of the raw bytes: text and images alike)
+                                if security::hash_bytes(&decrypted) != msg.content_hash {
+                                    continue;
                                 }
+                                decrypted_successfully = true;
+                                let Some(content) =
+                                    ClipContent::from_wire(msg.content_type.as_deref(), decrypted)
+                                else {
+                                    warn!(
+                                        "Unsupported clipboard content from {}: {:?}",
+                                        msg.origin_device_name, msg.content_type
+                                    );
+                                    break;
+                                };
+
+                                apply_received_content(
+                                    &app_handle_network,
+                                    &state,
+                                    &clipboard_monitor,
+                                    &content,
+                                    &msg.origin_device_name,
+                                )
+                                .await;
+
+                                if content.is_clear() {
+                                    let _ = app_handle_network
+                                        .emit("clipboard-cleared", msg.origin_device_name.clone());
+                                } else {
+                                    // Add to history (always, even for duplicates - moved to front)
+                                    state.remember_image(&content).await;
+                                    let entry = ClipboardEntry::for_content(
+                                        &content,
+                                        msg.timestamp,
+                                        &msg.origin_device_id,
+                                        &msg.origin_device_name,
+                                        false,
+                                    );
+                                    state.add_clipboard_entry(entry.clone()).await;
+                                    let _ = app_handle_network.emit("clipboard-received", entry);
+                                }
+                                break;
                             }
                             Err(_) => continue,
                         }
@@ -1307,60 +1368,54 @@ pub async fn start_network_services(
                             &peer.shared_secret,
                         ) {
                             Ok(decrypted) => {
-                                if let Ok(content) = String::from_utf8(decrypted) {
-                                    // Verify hash
-                                    let hash = security::hash_content(&content);
-                                    if hash == message.content_hash {
-                                        // Check deduplication - don't apply if already in history
-                                        let already_has = {
-                                            let history = state.clipboard_history.read().await;
-                                            history.iter().any(|entry| entry.content_hash == hash)
-                                        };
+                                if security::hash_bytes(&decrypted) != message.content_hash {
+                                    warn!("Hash mismatch in synced message from {}", peer_id);
+                                } else if let Some(content) = ClipContent::from_wire(
+                                    message.content_type.as_deref(),
+                                    decrypted,
+                                ) {
+                                    let hash = message.content_hash.clone();
+                                    // Check deduplication - don't apply if already in history
+                                    let already_has = {
+                                        let history = state.clipboard_history.read().await;
+                                        history.iter().any(|entry| entry.content_hash == hash)
+                                    };
 
-                                        if !already_has {
-                                            // Prevent echo: register the hash *before* writing,
-                                            // or a poll landing between the two reads it back as
-                                            // a local change and re-broadcasts it to the sender.
-                                            clipboard_monitor.set_last_hash(hash.clone()).await;
+                                    if content.is_clear() {
+                                        debug!("Ignoring synced clear message");
+                                    } else if !already_has {
+                                        apply_received_content(
+                                            &app_handle_network,
+                                            &state,
+                                            &clipboard_monitor,
+                                            &content,
+                                            &message.origin_device_name,
+                                        )
+                                        .await;
 
-                                            // Set clipboard
-                                            if let Err(e) =
-                                                clipboard::monitor::set_clipboard_content(
-                                                    &app_handle_network,
-                                                    &content,
-                                                )
-                                            {
-                                                error!("Failed to set synced clipboard: {}", e);
-                                            }
+                                        state.remember_image(&content).await;
+                                        // Add to history with correct timestamp
+                                        let entry = ClipboardEntry::for_content(
+                                            &content,
+                                            message.timestamp,
+                                            &message.origin_device_id,
+                                            &message.origin_device_name,
+                                            false,
+                                        );
+                                        state.add_clipboard_entry(entry.clone()).await;
+                                        let _ =
+                                            app_handle_network.emit("clipboard-received", entry);
 
-                                            // Add to history with correct timestamp
-                                            let entry = ClipboardEntry::new_remote(
-                                                content,
-                                                message.content_hash.clone(),
-                                                message.timestamp,
-                                                &message.origin_device_id,
-                                                &message.origin_device_name,
-                                            );
-                                            // Use add_clipboard_entry which handles chronological insertion
-                                            state.add_clipboard_entry(entry.clone()).await;
-
-                                            // Emit to frontend (use same event as regular clipboard-received)
-                                            let _ = app_handle_network
-                                                .emit("clipboard-received", entry);
-
-                                            info!(
-                                                "Synced clipboard from {} (hash: {})",
-                                                message.origin_device_name,
-                                                &hash[..8.min(hash.len())]
-                                            );
-                                        } else {
-                                            debug!(
-                                                "Synced message already in history (deduplicated)"
-                                            );
-                                        }
+                                        info!(
+                                            "Synced clipboard from {} (hash: {})",
+                                            message.origin_device_name,
+                                            &hash[..8.min(hash.len())]
+                                        );
                                     } else {
-                                        warn!("Hash mismatch in synced message from {}", peer_id);
+                                        debug!("Synced message already in history (deduplicated)");
                                     }
+                                } else {
+                                    warn!("Unsupported synced content from {}", peer_id);
                                 }
                             }
                             Err(e) => {

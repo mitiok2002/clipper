@@ -1,15 +1,200 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, warn};
 
+use super::content::{ClipContent, MAX_IMAGE_BYTES};
+use crate::storage::AppSettings;
+
+/// Hash recorded after the clipboard was cleared, so an empty clipboard is not
+/// reported again until something new has been copied.
+pub const CLEARED_HASH: &str = "__cleared__";
+
 #[derive(Debug, Clone)]
 pub struct ClipboardChange {
-    pub content: String,
+    /// Empty text means "the clipboard was cleared" (see `is_clear`).
+    pub content: ClipContent,
     pub content_hash: String,
     pub is_local: bool,
+}
+
+impl ClipboardChange {
+    pub fn local(content: ClipContent) -> Self {
+        Self {
+            content_hash: content.hash(),
+            content,
+            is_local: true,
+        }
+    }
+
+    pub fn is_clear(&self) -> bool {
+        self.content.is_clear()
+    }
+}
+
+/// What the monitor saw on one poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Snapshot {
+    /// Text or an image that may be synced, with the app that was frontmost when it was read.
+    Content {
+        content: ClipContent,
+        source_app: Option<String>,
+    },
+    /// Content other apps asked clipboard tools not to record
+    /// (passwords, temporary pastes, generated content).
+    Marked { content: Option<ClipContent> },
+    /// The clipboard holds nothing at all (it was cleared).
+    Empty,
+    /// Content we do not sync (files, unsupported formats) or a read failure.
+    Other,
+}
+
+/// Decision for the content currently on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Action {
+    None,
+    Send { content: ClipContent, hash: String },
+    SendClear,
+    /// Remember this hash without sending, so it is never sent later.
+    Suppress { hash: String },
+}
+
+/// Pure decision logic, kept apart from clipboard I/O so it can be unit-tested.
+#[derive(Debug, Default)]
+pub(crate) struct Debouncer {
+    pending: Option<(String, Instant)>,
+}
+
+impl Debouncer {
+    pub fn decide(
+        &mut self,
+        snapshot: Snapshot,
+        last_hash: Option<&str>,
+        settings: &FilterSettings,
+        now: Instant,
+    ) -> Action {
+        match snapshot {
+            Snapshot::Other => {
+                self.pending = None;
+                Action::None
+            }
+            Snapshot::Empty => {
+                self.pending = None;
+                match last_hash {
+                    Some(h) if h != CLEARED_HASH && settings.sync_clear => Action::SendClear,
+                    _ => Action::None,
+                }
+            }
+            Snapshot::Marked { content } => {
+                self.pending = None;
+                match content {
+                    Some(c) if !c.is_clear() && settings.skip_marked => {
+                        let hash = c.hash();
+                        if last_hash == Some(hash.as_str()) {
+                            Action::None
+                        } else {
+                            Action::Suppress { hash }
+                        }
+                    }
+                    Some(c) if !c.is_clear() => self.decide(
+                        Snapshot::Content {
+                            content: c,
+                            source_app: None,
+                        },
+                        last_hash,
+                        settings,
+                        now,
+                    ),
+                    _ => Action::None,
+                }
+            }
+            Snapshot::Content {
+                content,
+                source_app,
+            } => {
+                if !settings.allows(&content) {
+                    self.pending = None;
+                    return Action::None;
+                }
+                let hash = content.hash();
+                if last_hash == Some(hash.as_str()) {
+                    // Back to what we already know: a temporary rewrite was undone.
+                    self.pending = None;
+                    return Action::None;
+                }
+                if let Some(app) = source_app.as_deref() {
+                    if settings
+                        .ignored_apps
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(app))
+                    {
+                        self.pending = None;
+                        return Action::Suppress { hash };
+                    }
+                }
+                match &self.pending {
+                    Some((h, since)) if *h == hash => {
+                        if now.duration_since(*since) >= settings.settle {
+                            self.pending = None;
+                            Action::Send { content, hash }
+                        } else {
+                            Action::None
+                        }
+                    }
+                    _ => {
+                        if settings.settle.is_zero() {
+                            return Action::Send { content, hash };
+                        }
+                        self.pending = Some((hash, now));
+                        Action::None
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FilterSettings {
+    pub settle: Duration,
+    pub skip_marked: bool,
+    pub sync_clear: bool,
+    pub sync_images: bool,
+    pub ignored_apps: Vec<String>,
+    pub max_text_bytes: usize,
+    pub max_image_bytes: usize,
+}
+
+impl FilterSettings {
+    fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            settle: Duration::from_millis(s.clipboard_settle_ms),
+            skip_marked: s.skip_sensitive_content,
+            sync_clear: s.sync_clipboard_clear,
+            sync_images: s.sync_images,
+            ignored_apps: s.ignored_apps.clone(),
+            max_text_bytes: crate::network::MAX_CLIPBOARD_CONTENT_BYTES,
+            max_image_bytes: MAX_IMAGE_BYTES,
+        }
+    }
+
+    fn allows(&self, content: &ClipContent) -> bool {
+        match content {
+            ClipContent::Text(t) => !t.is_empty() && t.len() <= self.max_text_bytes,
+            ClipContent::Image(img) => {
+                if !self.sync_images {
+                    return false;
+                }
+                if img.bytes.len() > self.max_image_bytes {
+                    debug!("Image too large to sync: {} bytes", img.bytes.len());
+                    return false;
+                }
+                true
+            }
+        }
+    }
 }
 
 pub struct ClipboardMonitor {
@@ -27,8 +212,12 @@ impl ClipboardMonitor {
         }
     }
 
-    pub async fn start(&self, app_handle: AppHandle, tx: mpsc::Sender<ClipboardChange>) {
-        // Mark as running
+    pub async fn start(
+        &self,
+        app_handle: AppHandle,
+        settings: Arc<RwLock<AppSettings>>,
+        tx: mpsc::Sender<ClipboardChange>,
+    ) {
         {
             let mut running = self.running.write().await;
             if *running {
@@ -43,64 +232,61 @@ impl ClipboardMonitor {
             self.poll_interval
         );
 
-        // Clone for the async task
         let last_hash = self.last_hash.clone();
         let poll_interval = self.poll_interval;
         let running = self.running.clone();
 
         tokio::spawn(async move {
+            let mut debouncer = Debouncer::default();
             loop {
-                // Check if we should stop
                 if !*running.read().await {
                     debug!("Clipboard monitor stopping");
                     break;
                 }
 
-                // Try to read clipboard using Tauri plugin
-                // Note: On Android/iOS, the Rust clipboard API may not work for reading.
+                // On Android/iOS a background app cannot read the clipboard; outgoing
+                // content arrives through the share sheet or the native Android service.
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
-                    use crate::network::MAX_CLIPBOARD_CONTENT_BYTES as MAX_CLIPBOARD_SIZE;
-                    match app_handle.clipboard().read_text() {
-                        Ok(text) => {
-                            if !text.is_empty() && text.len() <= MAX_CLIPBOARD_SIZE {
-                                let hash = crate::security::hash_content(&text);
-                                let mut last = last_hash.write().await;
-
-                                if last.as_ref() != Some(&hash) {
-                                    debug!("Clipboard content changed, hash: {}", &hash[..8]);
-                                    *last = Some(hash.clone());
-
-                                    let change = ClipboardChange {
-                                        content: text,
-                                        content_hash: hash,
-                                        is_local: true,
-                                    };
-
-                                    if tx.send(change).await.is_err() {
-                                        tracing::error!(
-                                            "Failed to send clipboard change - receiver dropped"
-                                        );
-                                        break;
-                                    }
-                                }
-                            } else if text.len() > MAX_CLIPBOARD_SIZE {
-                                debug!("Clipboard content too large to sync: {} bytes", text.len());
-                            }
+                    let filter = FilterSettings::from_settings(&*settings.read().await);
+                    let snapshot = read_snapshot(&app_handle);
+                    let mut last = last_hash.write().await;
+                    let action =
+                        debouncer.decide(snapshot, last.as_deref(), &filter, Instant::now());
+                    let change = match action {
+                        Action::None => None,
+                        Action::Suppress { hash } => {
+                            debug!("Clipboard change not synced (marked or ignored app)");
+                            *last = Some(hash);
+                            None
                         }
-                        Err(e) => {
-                            // This can happen if clipboard is empty or contains non-text
-                            debug!("Could not read clipboard: {}", e);
+                        Action::Send { content, hash } => {
+                            debug!("Clipboard content changed, hash: {}", &hash[..8]);
+                            *last = Some(hash.clone());
+                            Some(ClipboardChange {
+                                content,
+                                content_hash: hash,
+                                is_local: true,
+                            })
+                        }
+                        Action::SendClear => {
+                            debug!("Clipboard cleared");
+                            *last = Some(CLEARED_HASH.to_string());
+                            Some(ClipboardChange::local(ClipContent::Text(String::new())))
+                        }
+                    };
+                    drop(last);
+                    if let Some(change) = change {
+                        if tx.send(change).await.is_err() {
+                            tracing::error!("Failed to send clipboard change - receiver dropped");
+                            break;
                         }
                     }
                 }
 
-                // On mobile, clipboard monitoring from Rust is not supported
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 {
-                    // Mobile platforms: clipboard monitoring disabled
-                    // Users can manually share clipboard content via the UI
-                    let _ = (&app_handle, &last_hash, &tx); // Suppress unused warnings
+                    let _ = (&app_handle, &settings, &last_hash, &tx, &mut debouncer);
                 }
 
                 tokio::time::sleep(poll_interval).await;
@@ -130,9 +316,201 @@ impl ClipboardMonitor {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn read_snapshot(_app_handle: &AppHandle) -> Snapshot {
+    crate::clipboard::macos::read_snapshot()
+}
+
+#[cfg(all(
+    not(target_os = "macos"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn read_snapshot(app_handle: &AppHandle) -> Snapshot {
+    match app_handle.clipboard().read_text() {
+        Ok(text) if !text.is_empty() => Snapshot::Content {
+            content: ClipContent::Text(text),
+            source_app: None,
+        },
+        _ => Snapshot::Other,
+    }
+}
+
+/// Puts received content on this device's clipboard.
+pub fn set_clipboard(app_handle: &AppHandle, content: &ClipContent) -> Result<(), String> {
+    match content {
+        ClipContent::Text(t) => set_clipboard_content(app_handle, t),
+        #[cfg(target_os = "macos")]
+        ClipContent::Image(img) => crate::clipboard::macos::write_image(img),
+        #[cfg(not(target_os = "macos"))]
+        ClipContent::Image(_) => Err("Images are not supported on this platform yet".into()),
+    }
+}
+
 pub fn set_clipboard_content(app_handle: &AppHandle, content: &str) -> Result<(), String> {
     app_handle
         .clipboard()
         .write_text(content)
         .map_err(|e| e.to_string())
+}
+
+pub fn clear_clipboard_content(app_handle: &AppHandle) -> Result<(), String> {
+    app_handle.clipboard().clear().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::content::ImageData;
+
+    fn settings() -> FilterSettings {
+        FilterSettings {
+            settle: Duration::from_millis(1000),
+            skip_marked: true,
+            sync_clear: true,
+            sync_images: true,
+            ignored_apps: vec!["com.1password.1password".into()],
+            max_text_bytes: 1024,
+            max_image_bytes: 64,
+        }
+    }
+
+    fn text(t: &str, app: Option<&str>) -> Snapshot {
+        Snapshot::Content {
+            content: ClipContent::Text(t.into()),
+            source_app: app.map(Into::into),
+        }
+    }
+
+    fn image(len: usize) -> Snapshot {
+        Snapshot::Content {
+            content: ClipContent::Image(ImageData {
+                mime: "image/png".into(),
+                bytes: vec![7; len],
+                width: 1,
+                height: 1,
+            }),
+            source_app: None,
+        }
+    }
+
+    #[test]
+    fn sends_only_after_content_settles() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let t0 = Instant::now();
+        assert_eq!(d.decide(text("hello", None), None, &s, t0), Action::None);
+        assert_eq!(
+            d.decide(text("hello", None), None, &s, t0 + Duration::from_millis(500)),
+            Action::None
+        );
+        assert!(matches!(
+            d.decide(text("hello", None), None, &s, t0 + Duration::from_millis(1000)),
+            Action::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn temporary_rewrite_that_is_restored_is_not_sent() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let orig = crate::security::hash_content("original");
+        let t0 = Instant::now();
+        assert_eq!(
+            d.decide(text("plain paste", None), Some(&orig), &s, t0),
+            Action::None
+        );
+        let restored = t0 + Duration::from_millis(500);
+        assert_eq!(
+            d.decide(text("original", None), Some(&orig), &s, restored),
+            Action::None
+        );
+        let later = t0 + Duration::from_millis(2000);
+        assert_eq!(
+            d.decide(text("original", None), Some(&orig), &s, later),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn marked_content_is_suppressed() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let action = d.decide(
+            Snapshot::Marked {
+                content: Some(ClipContent::Text("secret".into())),
+            },
+            None,
+            &s,
+            Instant::now(),
+        );
+        assert!(matches!(action, Action::Suppress { .. }));
+    }
+
+    #[test]
+    fn ignored_app_is_suppressed() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let action = d.decide(
+            text("pw", Some("com.1Password.1password")),
+            None,
+            &s,
+            Instant::now(),
+        );
+        assert!(matches!(action, Action::Suppress { .. }));
+    }
+
+    #[test]
+    fn clear_is_sent_once_and_not_at_startup() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let now = Instant::now();
+        assert_eq!(d.decide(Snapshot::Empty, None, &s, now), Action::None);
+        assert_eq!(
+            d.decide(Snapshot::Empty, Some("abc"), &s, now),
+            Action::SendClear
+        );
+        assert_eq!(
+            d.decide(Snapshot::Empty, Some(CLEARED_HASH), &s, now),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn clear_respects_setting() {
+        let mut d = Debouncer::default();
+        let mut s = settings();
+        s.sync_clear = false;
+        assert_eq!(
+            d.decide(Snapshot::Empty, Some("abc"), &s, Instant::now()),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn image_is_sent_after_settling() {
+        let mut d = Debouncer::default();
+        let s = settings();
+        let t0 = Instant::now();
+        assert_eq!(d.decide(image(10), None, &s, t0), Action::None);
+        assert!(matches!(
+            d.decide(image(10), None, &s, t0 + Duration::from_millis(1000)),
+            Action::Send {
+                content: ClipContent::Image(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn oversized_or_disabled_images_are_skipped() {
+        let mut d = Debouncer::default();
+        let mut s = settings();
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_millis(2000);
+        d.decide(image(100), None, &s, t0);
+        assert_eq!(d.decide(image(100), None, &s, later), Action::None);
+        s.sync_images = false;
+        d.decide(image(10), None, &s, t0);
+        assert_eq!(d.decide(image(10), None, &s, later), Action::None);
+    }
 }

@@ -1,0 +1,12 @@
+<resources>
+    <string name="accessibility_label">Clipper: автоотправка копий</string>
+    <string name="accessibility_description">Замечает, когда вы копируете текст в других приложениях, чтобы Clipper отправил его на сопряжённые устройства. Clipper читает только буфер обмена, а не экран.</string>
+    <string name="tile_label">Отправить буфер</string>
+    <string name="a11y_prompt_title">Автоотправка копий</string>
+    <string name="a11y_prompt_message">Чтобы скопированный на телефоне текст сам уходил на Mac, не открывая приложение, включите службу специальных возможностей «Clipper: автоотправка копий». Она только замечает факт копирования и не читает экран.</string>
+    <string name="a11y_prompt_restricted">Приложение установлено не из Google Play, поэтому Android может сделать переключатель серым. Тогда: «О приложении» → ⋮ (вверху справа) → «Разрешить ограниченные настройки», затем вернитесь и включите службу.</string>
+    <string name="a11y_prompt_open">Открыть настройки</string>
+    <string name="a11y_prompt_later">Не сейчас</string>
+    <string name="a11y_prompt_never">Больше не спрашивать</string>
+    <string name="a11y_prompt_app_info">О приложении</string>
+</resources>

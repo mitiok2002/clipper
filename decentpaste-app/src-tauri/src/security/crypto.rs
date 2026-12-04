@@ -10,8 +10,12 @@ use crate::error::{DecentPasteError, Result};
 const NONCE_SIZE: usize = 12;
 
 pub fn hash_content(content: &str) -> String {
+    hash_bytes(content.as_bytes())
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
+    hasher.update(bytes);
     hex::encode(hasher.finalize())
 }
 

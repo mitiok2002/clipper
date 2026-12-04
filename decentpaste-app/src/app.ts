@@ -157,7 +157,12 @@ class App {
         const history = store.get('clipboardHistory');
         const item = history.find((h) => h.id === id);
         if (item) {
-          await commands.setClipboard(item.content);
+          try {
+            await commands.copyHistoryEntry(item.id);
+          } catch (error) {
+            store.addToast(getErrorMessage(error), 'error');
+            return;
+          }
 
           // Visual feedback: change to checkmark with green tint
           const button = copyEl as HTMLElement;
@@ -756,6 +761,45 @@ class App {
         } catch (error) {
           store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
           (target as HTMLSelectElement).value = String(oldSettings.clipboard_history_limit);
+        }
+        return;
+      }
+
+      // Sync filter toggles (Clipper)
+      if (
+        target.id === 'skip-sensitive-toggle' ||
+        target.id === 'sync-clear-toggle' ||
+        target.id === 'sync-images-toggle'
+      ) {
+        const checked = (target as HTMLInputElement).checked;
+        const key =
+          target.id === 'skip-sensitive-toggle'
+            ? 'skip_sensitive_content'
+            : target.id === 'sync-clear-toggle'
+              ? 'sync_clipboard_clear'
+              : 'sync_images';
+        const settings = { ...store.get('settings'), [key]: checked };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          (target as HTMLInputElement).checked = !checked;
+        }
+        return;
+      }
+
+      if (target.id === 'ignored-apps-input') {
+        const ignoredApps = (e.target as HTMLTextAreaElement).value
+          .split(/[\n,]/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+        const settings = { ...store.get('settings'), ignored_apps: ignoredApps };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
         }
         return;
       }
@@ -1464,6 +1508,57 @@ class App {
                 <option value="60" ${settings.auto_lock_minutes === 60 ? 'selected' : ''}>1 hour</option>
               </select>
             </div>
+            <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Skip passwords</span>
+                <span class="text-xs text-white/40">Don't sync content marked secret by password managers</span>
+              </div>
+              <input
+                type="checkbox"
+                id="skip-sensitive-toggle"
+                ${settings.skip_sensitive_content ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Sync clipboard clearing</span>
+                <span class="text-xs text-white/40">Clear paired devices when this clipboard is cleared</span>
+              </div>
+              <input
+                type="checkbox"
+                id="sync-clear-toggle"
+                ${settings.sync_clipboard_clear ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Sync images</span>
+                <span class="text-xs text-white/40">Screenshots and copied pictures, up to 12 MB</span>
+              </div>
+              <input
+                type="checkbox"
+                id="sync-images-toggle"
+                ${settings.sync_images ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            ${
+              isDesktop()
+                ? `<div class="divider"></div>
+            <div class="p-4">
+              <span class="text-sm text-white/70 block">Ignored apps</span>
+              <span class="text-xs text-white/40 block mb-2">Bundle IDs, one per line. Copies from these apps are never synced</span>
+              <textarea id="ignored-apps-input" rows="4" class="input w-full font-mono text-xs">${escapeHtml(
+                (settings.ignored_apps ?? []).join('\n'),
+              )}</textarea>
+            </div>`
+                : ''
+            }
           </div>
         </div>
 
@@ -1990,7 +2085,12 @@ class App {
   private renderClipboardItem(item: ClipboardEntry, hideContent = false): string {
     const isLocal = item.is_local;
     // Escape HTML to prevent XSS attacks from malicious clipboard content
-    const safeContent = hideContent ? '••••••••••••••••' : escapeHtml(truncate(item.content, 120));
+    const isImage = !!item.content_type;
+    const safeContent = hideContent
+      ? '••••••••••••••••'
+      : isImage
+        ? `🖼 ${escapeHtml(item.content)}`
+        : escapeHtml(truncate(item.content, 120));
     const itemClass = isLocal ? 'clipboard-item-local' : 'clipboard-item-remote';
     return `
       <div class="card p-3 group cursor-pointer clipboard-item ${itemClass}" data-id="${item.id}">

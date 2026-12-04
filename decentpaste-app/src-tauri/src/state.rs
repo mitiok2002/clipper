@@ -79,9 +79,35 @@ pub struct AppState {
     /// Message buffers for offline peers.
     /// Maps peer_id -> buffered messages (messages WE sent that THEY missed).
     pub message_buffers: Arc<RwLock<HashMap<String, Vec<ClipboardMessage>>>>,
+
+    /// Recent images by content hash, newest last. History keeps only a description
+    /// of an image (the vault stays small), so this lets "copy" work again for
+    /// images seen while the app has been running.
+    pub image_cache: Arc<RwLock<Vec<(String, crate::clipboard::ClipContent)>>>,
 }
 
+/// How many recent images stay in memory for re-copying from history.
+const IMAGE_CACHE_SIZE: usize = 5;
+
 impl AppState {
+    pub async fn remember_image(&self, content: &crate::clipboard::ClipContent) {
+        if !matches!(content, crate::clipboard::ClipContent::Image(_)) {
+            return;
+        }
+        let hash = content.hash();
+        let mut cache = self.image_cache.write().await;
+        cache.retain(|(h, _)| *h != hash);
+        cache.push((hash, content.clone()));
+        if cache.len() > IMAGE_CACHE_SIZE {
+            cache.remove(0);
+        }
+    }
+
+    pub async fn cached_image(&self, hash: &str) -> Option<crate::clipboard::ClipContent> {
+        let cache = self.image_cache.read().await;
+        cache.iter().find(|(h, _)| h == hash).map(|(_, c)| c.clone())
+    }
+
     pub fn new() -> Self {
         Self {
             device_identity: Arc::new(RwLock::new(None)),
@@ -106,6 +132,7 @@ impl AppState {
 
             // Sync message buffers (per-recipient)
             message_buffers: Arc::new(RwLock::new(HashMap::new())),
+            image_cache: Arc::new(RwLock::new(Vec::new())),
         }
     }
 

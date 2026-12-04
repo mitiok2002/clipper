@@ -457,6 +457,42 @@ pub async fn set_clipboard(app_handle: AppHandle, content: String) -> Result<()>
         .map_err(DecentPasteError::Clipboard)
 }
 
+/// Copies a history entry back to the clipboard. Text is always available; an
+/// image only while it is still in the in-memory image cache.
+#[tauri::command]
+pub async fn copy_history_entry(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<()> {
+    let entry = {
+        let history = state.clipboard_history.read().await;
+        history
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or_else(|| DecentPasteError::InvalidInput("Unknown history entry".into()))?
+    };
+    let content = match entry.content_type {
+        None => crate::clipboard::ClipContent::Text(entry.content),
+        Some(_) => state.cached_image(&entry.content_hash).await.ok_or_else(|| {
+            DecentPasteError::InvalidInput("This image is no longer available to copy".into())
+        })?,
+    };
+    #[cfg(target_os = "android")]
+    if crate::android_bridge::is_connected() {
+        let ok = match &content {
+            crate::clipboard::ClipContent::Text(t) => crate::android_bridge::write_clipboard(t),
+            crate::clipboard::ClipContent::Image(img) => crate::android_bridge::write_image(img),
+        };
+        if ok {
+            return Ok(());
+        }
+    }
+    crate::clipboard::monitor::set_clipboard(&app_handle, &content)
+        .map_err(DecentPasteError::Clipboard)
+}
+
 #[tauri::command]
 pub async fn clear_clipboard_history(state: State<'_, AppState>) -> Result<()> {
     {
@@ -1392,6 +1428,7 @@ async fn share_clipboard_content(
             timestamp: Utc::now(),
             origin_device_id: identity.device_id.clone(),
             origin_device_name: identity.device_name.clone(),
+            content_type: None,
         };
 
         // Send via network

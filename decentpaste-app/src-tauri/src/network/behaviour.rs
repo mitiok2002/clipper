@@ -16,13 +16,19 @@ const GOSSIPSUB_TOPIC: &str = "decentpaste-clipboard";
 #[derive(Debug, Clone, Default)]
 pub struct DecentPasteCodec;
 
+/// Largest request-response frame. Sync delivers whole clipboard messages
+/// (images included) this way, so the old 64 KB cap silently dropped them.
+const MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PairingRequest {
+    #[serde(with = "super::protocol::base64_bytes")]
     pub message: Vec<u8>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PairingResponse {
+    #[serde(with = "super::protocol::base64_bytes")]
     pub message: Vec<u8>,
 }
 
@@ -41,7 +47,7 @@ impl Codec for DecentPasteCodec {
         T: AsyncRead + Unpin + Send,
     {
         let mut buf = Vec::new();
-        let mut limited = io.take(1024 * 64); // 64KB limit
+        let mut limited = io.take(MAX_FRAME_BYTES);
         limited.read_to_end(&mut buf).await?;
         serde_json::from_slice(&buf)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -56,7 +62,7 @@ impl Codec for DecentPasteCodec {
         T: AsyncRead + Unpin + Send,
     {
         let mut buf = Vec::new();
-        let mut limited = io.take(1024 * 64); // 64KB limit
+        let mut limited = io.take(MAX_FRAME_BYTES);
         limited.read_to_end(&mut buf).await?;
         serde_json::from_slice(&buf)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))

@@ -1,0 +1,239 @@
+//! Bridge between the Rust core and the native Android sync service (ClipperSyncService).
+//!
+//! The service keeps the process alive in the background and owns the Android clipboard:
+//! Android only lets a focused app read it, so copies are captured natively and handed
+//! to Rust here, and received content is written by the service even while the UI is closed.
+//!
+//! Transport: a Unix socket in the app's private data directory (only our UID can reach it),
+//! carrying newline-delimited JSON:
+//!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
+//!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
+//!   service -> Rust: {"t":"copy","text":"..."} | {"t":"copyimage","data":"<base64>"}
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+use tracing::{debug, error, info, warn};
+
+use crate::clipboard::content::ImageData;
+use crate::clipboard::{ClipContent, ClipboardChange, ClipboardMonitor};
+
+pub const SOCKET_NAME: &str = "clipper.sock";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum Message {
+    Write { text: String },
+    Clear,
+    Image { path: String, mime: String },
+    Copy { text: String },
+    #[serde(rename = "copyimage")]
+    CopyImage { data: String },
+}
+
+#[derive(Debug)]
+struct Bridge {
+    outgoing: mpsc::UnboundedSender<Message>,
+    connected: AtomicBool,
+}
+
+static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+
+/// True while the native service is connected and can write the clipboard.
+pub fn is_connected() -> bool {
+    BRIDGE
+        .get()
+        .map(|b| b.connected.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+pub fn write_clipboard(text: &str) -> bool {
+    send(Message::Write {
+        text: text.to_string(),
+    })
+}
+
+pub fn clear_clipboard() -> bool {
+    send(Message::Clear)
+}
+
+/// Writes the image to a file in the app cache (shared with the service through
+/// FileProvider) and asks the service to put it on the clipboard.
+pub fn write_image(img: &ImageData) -> bool {
+    if !is_connected() {
+        return false;
+    }
+    let Ok(data_dir) = crate::storage::get_data_dir() else {
+        return false;
+    };
+    let dir = data_dir.join("cache").join("clipper");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    // Keep only the current clipboard image on disk.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let ext = if img.mime == crate::clipboard::content::MIME_JPEG {
+        "jpg"
+    } else {
+        "png"
+    };
+    let hash = crate::security::hash_bytes(&img.bytes);
+    let path = dir.join(format!("clip-{}.{}", &hash[..12], ext));
+    if let Err(e) = std::fs::write(&path, &img.bytes) {
+        error!("Android bridge: cannot write image: {}", e);
+        return false;
+    }
+    send(Message::Image {
+        path: path.to_string_lossy().into_owned(),
+        mime: img.mime.clone(),
+    })
+}
+
+fn send(msg: Message) -> bool {
+    match BRIDGE.get() {
+        Some(b) if b.connected.load(Ordering::SeqCst) => b.outgoing.send(msg).is_ok(),
+        _ => false,
+    }
+}
+
+/// Start listening for the native service. Safe to call more than once.
+pub async fn start(clipboard_tx: mpsc::Sender<ClipboardChange>, monitor: Arc<ClipboardMonitor>) {
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    if BRIDGE
+        .set(Bridge {
+            outgoing: out_tx,
+            connected: AtomicBool::new(false),
+        })
+        .is_err()
+    {
+        debug!("Android bridge already started");
+        return;
+    }
+
+    let path = match crate::storage::get_data_dir() {
+        Ok(dir) => dir.join(SOCKET_NAME),
+        Err(e) => {
+            error!("Android bridge: no data dir: {}", e);
+            return;
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            error!("Android bridge: cannot bind {:?}: {}", path, e);
+            return;
+        }
+    };
+    info!("Android bridge listening on {:?}", path);
+
+    tokio::spawn(async move {
+        let mut out_rx = out_rx;
+        loop {
+            let stream = match listener.accept().await {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    warn!("Android bridge accept failed: {}", e);
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            info!("Android sync service connected");
+            let bridge = BRIDGE.get().expect("bridge initialized");
+            bridge.connected.store(true, Ordering::SeqCst);
+
+            let (read_half, mut write_half) = stream.into_split();
+            let mut lines = BufReader::new(read_half).lines();
+            loop {
+                tokio::select! {
+                    line = lines.next_line() => match line {
+                        Ok(Some(line)) => handle_incoming(&line, &clipboard_tx, &monitor).await,
+                        _ => break,
+                    },
+                    msg = out_rx.recv() => match msg {
+                        Some(msg) => {
+                            let mut json = match serde_json::to_string(&msg) {
+                                Ok(j) => j,
+                                Err(_) => continue,
+                            };
+                            json.push('\n');
+                            if write_half.write_all(json.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => return,
+                    },
+                }
+            }
+            bridge.connected.store(false, Ordering::SeqCst);
+            info!("Android sync service disconnected");
+        }
+    });
+}
+
+async fn handle_incoming(
+    line: &str,
+    clipboard_tx: &mpsc::Sender<ClipboardChange>,
+    monitor: &ClipboardMonitor,
+) {
+    let content = match serde_json::from_str::<Message>(line) {
+        Ok(Message::Copy { text }) => {
+            if text.is_empty() || text.len() > crate::network::MAX_CLIPBOARD_CONTENT_BYTES {
+                return;
+            }
+            ClipContent::Text(text)
+        }
+        Ok(Message::CopyImage { data }) => {
+            use base64::Engine;
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                return;
+            };
+            if bytes.len() > crate::clipboard::content::MAX_IMAGE_BYTES {
+                info!("Android image too large to sync: {} bytes", bytes.len());
+                return;
+            }
+            match ImageData::from_encoded(bytes) {
+                Some(img) => ClipContent::Image(img),
+                None => {
+                    info!("Android image format not supported (PNG/JPEG only)");
+                    return;
+                }
+            }
+        }
+        _ => {
+            debug!("Android bridge: ignoring message");
+            return;
+        }
+    };
+    let hash = content.hash();
+    // Echo prevention: the service also notices copies we wrote ourselves.
+    if monitor.get_last_hash().await.as_deref() == Some(hash.as_str()) {
+        return;
+    }
+    monitor.set_last_hash(hash.clone()).await;
+    match &content {
+        ClipContent::Text(t) => info!("Copy captured on Android ({} chars)", t.chars().count()),
+        ClipContent::Image(img) => info!(
+            "Image copy captured on Android ({}×{}, {} bytes)",
+            img.width,
+            img.height,
+            img.bytes.len()
+        ),
+    }
+    let change = ClipboardChange {
+        content,
+        content_hash: hash,
+        is_local: true,
+    };
+    if clipboard_tx.send(change).await.is_err() {
+        error!("Android bridge: clipboard channel closed");
+    }
+}
