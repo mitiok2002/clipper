@@ -115,6 +115,7 @@ class Store {
         skip_sensitive_content: true,
         sync_clipboard_clear: true,
         sync_images: true,
+        image_compression: 'balanced',
         ignored_apps: [],
       },
       deviceInfo: null,

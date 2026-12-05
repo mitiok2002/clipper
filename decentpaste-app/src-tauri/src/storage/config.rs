@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use super::peers::get_data_dir;
+use crate::clipboard::compress::ImageCompression;
 use crate::error::Result;
 
 /// Application settings stored in settings.json.
@@ -36,6 +37,8 @@ pub struct AppSettings {
     pub sync_clipboard_clear: bool,
     /// Sync images (screenshots, copied pictures), not just text.
     pub sync_images: bool,
+    /// How much to shrink images before sending them.
+    pub image_compression: ImageCompression,
     /// Bundle identifiers of apps whose copies are never synced (macOS).
     pub ignored_apps: Vec<String>,
 }
@@ -55,6 +58,7 @@ impl Default for AppSettings {
             skip_sensitive_content: true,
             sync_clipboard_clear: true,
             sync_images: true,
+            image_compression: ImageCompression::default(),
             ignored_apps: default_ignored_apps(),
         }
     }

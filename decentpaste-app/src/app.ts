@@ -7,7 +7,7 @@ import { $, escapeHtml, formatTime, truncate } from './utils/dom';
 import { getErrorMessage } from './utils/error';
 import { isDesktop, isMac } from './utils/platform';
 import { checkForUpdates, downloadAndInstallUpdate, formatBytes, getDownloadPercentage } from './api/updater';
-import type { ClipboardEntry, DiscoveredPeer, PairedPeer, SecretStorageMethod } from './api/types';
+import type { ClipboardEntry, DiscoveredPeer, ImageCompression, PairedPeer, SecretStorageMethod } from './api/types';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
 // causing "image/svg+xml is not a valid JavaScript MIME type" error on first load
 import logoDark from './assets/logo_dark.svg?url';
@@ -789,6 +789,20 @@ class App {
         return;
       }
 
+      if (target.id === 'image-compression-select') {
+        const select = target as HTMLSelectElement;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, image_compression: select.value as ImageCompression };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          select.value = oldSettings.image_compression;
+        }
+        return;
+      }
+
       if (target.id === 'ignored-apps-input') {
         const ignoredApps = (e.target as HTMLTextAreaElement).value
           .split(/[\n,]/)
@@ -1547,6 +1561,18 @@ class App {
                 class="checkbox"
               />
             </label>
+            <div class="divider"></div>
+            <div class="flex items-center justify-between p-4 gap-4">
+              <div>
+                <span class="text-sm text-white/70 block">Image compression</span>
+                <span class="text-xs text-white/40">Shrink large images before sending</span>
+              </div>
+              <select id="image-compression-select" class="select">
+                <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>Original</option>
+                <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>Balanced</option>
+                <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>Smallest</option>
+              </select>
+            </div>
             ${
               isDesktop()
                 ? `<div class="divider"></div>

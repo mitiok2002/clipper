@@ -72,6 +72,9 @@ export interface SecretStorageStatus {
 }
 
 // Settings types
+/** How much images are shrunk before sending. */
+export type ImageCompression = 'off' | 'balanced' | 'strong';
+
 export interface AppSettings {
   device_name: string;
   auto_sync_enabled: boolean;
@@ -93,6 +96,7 @@ export interface AppSettings {
   sync_clipboard_clear: boolean;
   /** Sync images (screenshots, copied pictures), not just text */
   sync_images: boolean;
+  image_compression: ImageCompression;
   /** Bundle identifiers of apps whose copies are never synced (macOS) */
   ignored_apps: string[];
 }

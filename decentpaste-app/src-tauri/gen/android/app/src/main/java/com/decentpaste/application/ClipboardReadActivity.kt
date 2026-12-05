@@ -5,8 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -14,7 +12,6 @@ import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
-import java.io.ByteArrayOutputStream
 
 /**
  * Invisible activity that briefly takes focus so the clipboard can be read
@@ -29,8 +26,6 @@ class ClipboardReadActivity : Activity() {
     companion object {
         private const val TAG = "ClipperRead"
         private const val FOCUS_TIMEOUT_MS = 1500L
-        /** Matches MAX_IMAGE_BYTES in the Rust core. */
-        private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
 
         fun intent(context: Context): Intent =
             Intent(context, ClipboardReadActivity::class.java).addFlags(
@@ -82,7 +77,7 @@ class ClipboardReadActivity : Activity() {
             if (uri != null && isImage(clip, uri)) {
                 // Read off the main thread; the activity can close right away.
                 val appContext = applicationContext
-                Thread { readImage(appContext, uri)?.let(ClipperSyncService::submitImage) }.start()
+                Thread { ClipImages.read(appContext, uri)?.let(ClipperSyncService::submitImage) }.start()
             } else if (uri == null || item.text != null) {
                 val text = item.coerceToText(this)?.toString()
                 if (!text.isNullOrEmpty()) ClipperSyncService.submitCopy(text)
@@ -96,41 +91,6 @@ class ClipboardReadActivity : Activity() {
         if (uri.authority == ClipperSyncService.fileProviderAuthority(this)) return false
         if (clip.description.hasMimeType("image/*")) return true
         return contentResolver.getType(uri)?.startsWith("image/") == true
-    }
-
-    /** PNG/JPEG bytes as they are; other formats (HEIC, WebP...) re-encoded as PNG. */
-    private fun readImage(context: Context, uri: Uri): ByteArray? {
-        try {
-            val out = ByteArrayOutputStream()
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > MAX_IMAGE_BYTES * 2) return null
-                }
-            } ?: return null
-            val bytes = out.toByteArray()
-            val isPng = bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()
-            val isJpeg = bytes.size > 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
-            val encoded = if (isPng || isJpeg) {
-                bytes
-            } else {
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    .toByteArray()
-            }
-            if (encoded.size > MAX_IMAGE_BYTES) {
-                Log.w(TAG, "Image too large to sync: ${encoded.size} bytes")
-                return null
-            }
-            Log.i(TAG, "Read clipboard image: ${encoded.size} bytes")
-            return encoded
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not read clipboard image", e)
-            return null
-        }
     }
 
     private fun close() {

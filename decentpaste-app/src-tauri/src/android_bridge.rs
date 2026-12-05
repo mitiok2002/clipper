@@ -8,7 +8,8 @@
 //! carrying newline-delimited JSON:
 //!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
 //!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
-//!   service -> Rust: {"t":"copy","text":"..."} | {"t":"copyimage","data":"<base64>"}
+//!   service -> Rust: {"t":"copy","text":"..."}
+//!                    | {"t":"copyimage","data":"<base64>","force":true?} (force: shared by the user)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -32,7 +33,12 @@ enum Message {
     Image { path: String, mime: String },
     Copy { text: String },
     #[serde(rename = "copyimage")]
-    CopyImage { data: String },
+    CopyImage {
+        data: String,
+        /// Shared explicitly by the user: send even if it equals the last copy.
+        #[serde(default)]
+        force: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -184,6 +190,7 @@ async fn handle_incoming(
     clipboard_tx: &mpsc::Sender<ClipboardChange>,
     monitor: &ClipboardMonitor,
 ) {
+    let mut force = false;
     let content = match serde_json::from_str::<Message>(line) {
         Ok(Message::Copy { text }) => {
             if text.is_empty() || text.len() > crate::network::MAX_CLIPBOARD_CONTENT_BYTES {
@@ -191,7 +198,8 @@ async fn handle_incoming(
             }
             ClipContent::Text(text)
         }
-        Ok(Message::CopyImage { data }) => {
+        Ok(Message::CopyImage { data, force: shared }) => {
+            force = shared;
             use base64::Engine;
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
                 return;
@@ -215,7 +223,7 @@ async fn handle_incoming(
     };
     let hash = content.hash();
     // Echo prevention: the service also notices copies we wrote ourselves.
-    if monitor.get_last_hash().await.as_deref() == Some(hash.as_str()) {
+    if !force && monitor.get_last_hash().await.as_deref() == Some(hash.as_str()) {
         return;
     }
     monitor.set_last_hash(hash.clone()).await;

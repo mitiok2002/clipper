@@ -391,8 +391,64 @@ impl Drop for ServicesStartGuard {
     }
 }
 
-/// Mark network services as stopped so a later unlock starts them again.
-/// Called by `lock_vault` after it has torn the services down.
+/// Shrinks an outgoing image per the compression setting (off the async runtime:
+/// decoding a Retina screenshot takes tens of milliseconds). Other content passes through.
+async fn compress_outgoing(
+    change: ClipboardChange,
+    level: clipboard::compress::ImageCompression,
+) -> ClipboardChange {
+    let ClipboardChange {
+        content,
+        content_hash,
+        is_local,
+    } = change;
+    let ClipContent::Image(img) = content else {
+        return ClipboardChange {
+            content,
+            content_hash,
+            is_local,
+        };
+    };
+    let started = std::time::Instant::now();
+    let (img, smaller) = tokio::task::spawn_blocking(move || {
+        // A decoder panic on a malformed image must not take the sync loop down.
+        let smaller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            clipboard::compress::compress(&img, level)
+        }))
+        .ok()
+        .flatten();
+        (img, smaller)
+    })
+    .await
+    .expect("image compression task panicked");
+    match smaller {
+        Some(small) => {
+            info!(
+                "Image compressed: {}x{} {} KB -> {}x{} {} {} KB in {} ms",
+                img.width,
+                img.height,
+                img.bytes.len() / 1024,
+                small.width,
+                small.height,
+                small.mime,
+                small.bytes.len() / 1024,
+                started.elapsed().as_millis()
+            );
+            let content = ClipContent::Image(small);
+            ClipboardChange {
+                content_hash: content.hash(),
+                content,
+                is_local,
+            }
+        }
+        None => ClipboardChange {
+            content: ClipContent::Image(img),
+            content_hash,
+            is_local,
+        },
+    }
+}
+
 /// Puts content received from a peer on this device's clipboard (or clears it).
 ///
 /// Android: written by the native sync service when connected, which works even
@@ -461,6 +517,8 @@ async fn apply_received_content(
     let _ = (state, from_device);
 }
 
+/// Mark network services as stopped so a later unlock starts them again.
+/// Called by `lock_vault` after it has torn the services down.
 pub fn mark_services_stopped() {
     SERVICES_STARTED.store(false, Ordering::SeqCst);
 }
@@ -572,6 +630,13 @@ pub async fn start_network_services(
             if !auto_sync_enabled {
                 continue; // Skip broadcast when sync is paused
             }
+
+            let change = if change.is_local && !state.paired_peers.read().await.is_empty() {
+                let level = state.settings.read().await.image_compression;
+                compress_outgoing(change, level).await
+            } else {
+                change
+            };
 
             // The monitor already filters by hash change, and is_local ensures
             // we only broadcast user actions (not received clipboard updates)

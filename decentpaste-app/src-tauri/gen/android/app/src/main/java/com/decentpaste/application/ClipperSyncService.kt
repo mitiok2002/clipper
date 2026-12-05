@@ -80,6 +80,20 @@ class ClipperSyncService : Service() {
             instance?.sendImage(bytes)
         }
 
+        /** True when the Rust core is running and can take content to send. */
+        fun isConnected(): Boolean = instance?.output != null
+
+        /**
+         * An image the user explicitly shared with Clipper: always sent, even if
+         * it equals the last copy (the peer's clipboard may have changed since).
+         */
+        fun submitSharedImage(bytes: ByteArray): Boolean {
+            val service = instance ?: return false
+            if (service.output == null) return false
+            service.sendImage(bytes, force = true)
+            return true
+        }
+
         fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
     }
 
@@ -204,12 +218,14 @@ class ClipperSyncService : Service() {
         sendJson(JSONObject().put("t", "copy").put("text", text))
     }
 
-    private fun sendImage(bytes: ByteArray) {
+    private fun sendImage(bytes: ByteArray, force: Boolean = false) {
         val hash = sha256(bytes)
-        if (hash == lastImageHash) return
+        if (hash == lastImageHash && !force) return
         lastImageHash = hash
         lastText = null
-        sendJson(JSONObject().put("t", "copyimage").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+        val json = JSONObject().put("t", "copyimage").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        if (force) json.put("force", true)
+        sendJson(json)
     }
 
     private fun sendJson(json: JSONObject) {

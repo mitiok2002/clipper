@@ -9,4 +9,8 @@
     <string name="a11y_prompt_later">Не сейчас</string>
     <string name="a11y_prompt_never">Больше не спрашивать</string>
     <string name="a11y_prompt_app_info">О приложении</string>
+    <string name="share_image_label">В буфер Mac</string>
+    <string name="share_sent">Картинка отправлена на сопряжённые устройства</string>
+    <string name="share_open_app">Откройте DecentPaste и разблокируйте, затем поделитесь ещё раз</string>
+    <string name="share_unreadable">Не удалось прочитать картинку</string>
 </resources>

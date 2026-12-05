@@ -1224,6 +1224,7 @@ dependencies = [
  "futures",
  "hex",
  "hostname",
+ "image",
  "libp2p",
  "objc2",
  "objc2-app-kit",
@@ -2795,6 +2796,8 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

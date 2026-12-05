@@ -114,6 +114,16 @@ pub(crate) fn write_image(img: &ImageData) -> Result<(), String> {
         if let Some(tiff) = rep.TIFFRepresentation() {
             pasteboard.setData_forType(Some(&tiff), NSPasteboardTypeTIFF);
         }
+        // The pasteboard now holds PNG even for a JPEG, which would hash differently
+        // from what the monitor was told to expect and be sent straight back.
+        // Record the image as received instead.
+        *CACHE.lock().unwrap() = Some((
+            pasteboard.changeCount(),
+            Snapshot::Content {
+                content: ClipContent::Image(img.clone()),
+                source_app: None,
+            },
+        ));
         Ok(())
     }
 }

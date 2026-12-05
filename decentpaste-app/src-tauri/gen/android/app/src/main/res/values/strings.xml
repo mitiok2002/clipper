@@ -11,4 +11,8 @@
     <string name="a11y_prompt_later">Not now</string>
     <string name="a11y_prompt_never">Don\'t ask again</string>
     <string name="a11y_prompt_app_info">App info</string>
+    <string name="share_image_label">Send to Mac clipboard</string>
+    <string name="share_sent">Image sent to paired devices</string>
+    <string name="share_open_app">Open DecentPaste and unlock it, then share again</string>
+    <string name="share_unreadable">Could not read this image</string>
 </resources>
