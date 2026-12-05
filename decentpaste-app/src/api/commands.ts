@@ -135,6 +135,16 @@ export async function copyHistoryEntry(id: string): Promise<void> {
   return invoke('copy_history_entry', { id });
 }
 
+/** Sends files from disk (dropped on the window) to paired devices; returns how many were sent. */
+export async function sendFiles(paths: string[]): Promise<number> {
+  return invoke('send_files', { paths });
+}
+
+/** Photo folders on this phone, for choosing the screenshot folder (empty on desktop). */
+export async function getMediaFolders(): Promise<string[]> {
+  return invoke('get_media_folders');
+}
+
 export async function clearClipboardHistory(): Promise<void> {
   return invoke('clear_clipboard_history');
 }

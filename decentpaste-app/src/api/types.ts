@@ -97,6 +97,14 @@ export interface AppSettings {
   /** Sync images (screenshots, copied pictures), not just text */
   sync_images: boolean;
   image_compression: ImageCompression;
+  /** Android: send each new screenshot to paired devices as a file. */
+  send_new_screenshots: boolean;
+  /** Android: watched photo folder, e.g. "Pictures/Screenshots/". */
+  screenshots_folder: string;
+  /** Save files that paired devices send. */
+  accept_files: boolean;
+  /** Desktop: folder path, empty means the Desktop. Android: folder inside Downloads, empty means "Clipper". */
+  received_files_dir: string;
   /** Bundle identifiers of apps whose copies are never synced (macOS) */
   ignored_apps: string[];
 }

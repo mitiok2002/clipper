@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.ContentValues
 import android.content.pm.ServiceInfo
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -17,12 +18,15 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.MediaStore
+import android.widget.Toast
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.io.BufferedReader
@@ -94,6 +98,19 @@ class ClipperSyncService : Service() {
             return true
         }
 
+        /** A file the user shared with Clipper, to be saved on paired computers. */
+        fun submitFile(name: String, mime: String?, bytes: ByteArray): Boolean {
+            val service = instance ?: return false
+            if (service.output == null) return false
+            service.sendFile(name, mime, bytes)
+            return true
+        }
+
+        /** Photo access was granted or the UI came back: re-check screenshot watching. */
+        fun onMediaPermissionChanged() {
+            instance?.let { s -> s.mainHandler.post { s.updateWatcher() } }
+        }
+
         fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
     }
 
@@ -106,6 +123,11 @@ class ClipperSyncService : Service() {
     @Volatile private var lastText: String? = null
     /** SHA-256 of the last image written or sent, for the same reason. */
     @Volatile private var lastImageHash: String? = null
+    /** Screenshot settings from the Rust core (sent on every connect). */
+    private var watchScreenshots = false
+    private var screenshotsFolder = ""
+    private var watcher: ScreenshotWatcher? = null
+    private var askedForMedia = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -139,6 +161,8 @@ class ClipperSyncService : Service() {
     }
 
     override fun onDestroy() {
+        watcher?.stop()
+        watcher = null
         running = false
         instance = null
         try { socket?.close() } catch (_: Exception) {}
@@ -190,6 +214,17 @@ class ClipperSyncService : Service() {
                 lastText = text
                 mainHandler.post { clipboard.setPrimaryClip(ClipData.newPlainText("Clipper", text)) }
             }
+            "notice" -> {
+                val text = msg.optString("text")
+                mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+            }
+            "savefile" -> {
+                val staged = File(msg.optString("path"))
+                val name = msg.optString("name").ifBlank { "file" }
+                val mime = msg.optString("mime").ifBlank { "application/octet-stream" }
+                val folder = msg.optString("folder")
+                Thread { saveToDownloads(staged, name, mime, folder) }.start()
+            }
             "image" -> {
                 val file = File(msg.optString("path"))
                 if (!file.exists()) return
@@ -200,6 +235,18 @@ class ClipperSyncService : Service() {
                     clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Clipper image", uri))
                 }
             }
+            "config" -> {
+                val watch = msg.optBoolean("watch")
+                val folder = msg.optString("folder")
+                mainHandler.post {
+                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder")
+                    // Turning it on again is a fresh request: ask for access again.
+                    if (watch && !watchScreenshots) askedForMedia = false
+                    watchScreenshots = watch
+                    screenshotsFolder = folder
+                    updateWatcher()
+                }
+            }
             "clear" -> {
                 lastText = null
                 lastImageHash = null
@@ -208,6 +255,82 @@ class ClipperSyncService : Service() {
                     else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
                 }
             }
+        }
+    }
+
+    /** Main thread. Starts, restarts or stops screenshot watching per the settings. */
+    private fun updateWatcher() {
+        val hasPermission = ScreenshotWatcher.hasPermission(this)
+        val wanted = watchScreenshots && screenshotsFolder.isNotEmpty() && hasPermission
+        // Keep a running watcher that already matches, so no new screenshot is missed.
+        if (!(wanted && watcher?.folder == screenshotsFolder)) {
+            watcher?.stop()
+            watcher = null
+        }
+        if (!hasPermission) {
+            // Ask once per switch-on, not on every reconnect.
+            if (watchScreenshots && !askedForMedia) {
+                askedForMedia = true
+                Log.i(TAG, "No photo access, asking")
+                MediaPermissionActivity.start(this)
+            }
+            return
+        }
+        Thread {
+            val folders = ScreenshotWatcher.listFolders(this)
+            sendJson(JSONObject().put("t", "folders").put("list", JSONArray(folders)))
+        }.start()
+        if (wanted && watcher == null) {
+            Log.i(TAG, "Starting screenshot watcher for $screenshotsFolder")
+            watcher = ScreenshotWatcher(this, screenshotsFolder) { name, bytes -> sendFile(name, null, bytes) }
+                .also { it.start() }
+        }
+    }
+
+    private fun sendFile(name: String, mime: String?, bytes: ByteArray) {
+        val json = JSONObject().put("t", "file").put("name", name)
+            .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        if (!mime.isNullOrBlank()) json.put("mime", mime)
+        sendJson(json)
+    }
+
+    /**
+     * Moves a received file from the app cache into Downloads/<folder> (Android 10+,
+     * no storage permission needed for files we create). MediaStore renames on clashes.
+     */
+    private fun saveToDownloads(staged: File, name: String, mime: String, folder: String) {
+        val sub = folder.trim().trim('/').ifBlank { "Clipper" }
+            .replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
+        try {
+            if (!staged.exists()) return
+            if (Build.VERSION.SDK_INT < 29) {
+                Log.w(TAG, "Saving received files needs Android 10+")
+                return
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$sub/")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert failed")
+            resolver.openOutputStream(uri)?.use { out -> staged.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            Log.i(TAG, "Saved $name to Download/$sub")
+            mainHandler.post {
+                Toast.makeText(this, getString(R.string.file_saved, name, "Download/$sub"), Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not save $name", e)
+            mainHandler.post {
+                Toast.makeText(this, getString(R.string.file_save_failed, name), Toast.LENGTH_LONG).show()
+            }
+        } finally {
+            staged.delete()
         }
     }
 

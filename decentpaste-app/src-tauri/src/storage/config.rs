@@ -39,6 +39,15 @@ pub struct AppSettings {
     pub sync_images: bool,
     /// How much to shrink images before sending them.
     pub image_compression: ImageCompression,
+    /// Android: send each new screenshot to paired devices as a file.
+    pub send_new_screenshots: bool,
+    /// Android: the MediaStore folder (relative path) watched for new screenshots.
+    pub screenshots_folder: String,
+    /// Save files that paired devices send (shared files, screenshots).
+    pub accept_files: bool,
+    /// Where received files are saved. Desktop: a folder path, empty means the
+    /// Desktop. Android: a folder inside Downloads, empty means "Clipper".
+    pub received_files_dir: String,
     /// Bundle identifiers of apps whose copies are never synced (macOS).
     pub ignored_apps: Vec<String>,
 }
@@ -59,6 +68,10 @@ impl Default for AppSettings {
             sync_clipboard_clear: true,
             sync_images: true,
             image_compression: ImageCompression::default(),
+            send_new_screenshots: false,
+            screenshots_folder: "Pictures/Screenshots/".to_string(),
+            accept_files: true,
+            received_files_dir: String::new(),
             ignored_apps: default_ignored_apps(),
         }
     }

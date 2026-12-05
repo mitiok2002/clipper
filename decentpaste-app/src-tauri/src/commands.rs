@@ -528,6 +528,9 @@ pub async fn update_settings(state: State<'_, AppState>, settings: AppSettings) 
         *current = settings.clone();
     }
 
+    #[cfg(target_os = "android")]
+    crate::android_bridge::send_config(&settings);
+
     // If device name changed, broadcast the new name to all peers
     if name_changed {
         debug!(
@@ -1429,6 +1432,7 @@ async fn share_clipboard_content(
             origin_device_id: identity.device_id.clone(),
             origin_device_name: identity.device_name.clone(),
             content_type: None,
+            file_name: None,
         };
 
         // Send via network
@@ -1452,4 +1456,64 @@ async fn share_clipboard_content(
     let _ = app_handle.emit("clipboard-sent", entry);
 
     Ok(())
+}
+
+/// Photo folders on this phone (MediaStore relative paths), for picking the
+/// screenshot folder. Empty on desktop, or before photo access is granted.
+#[tauri::command]
+pub async fn get_media_folders() -> Result<Vec<String>> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(crate::android_bridge::media_folders())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+/// Sends files from disk (dropped on the window) to paired devices.
+/// Returns how many were sent; the first error is returned if none could be.
+#[tauri::command]
+pub async fn send_files(app_handle: AppHandle, paths: Vec<String>) -> Result<usize> {
+    let mut sent = 0;
+    let mut first_error = None;
+    for path in paths {
+        let path = std::path::PathBuf::from(path);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let read = match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => Err(format!("{} is a folder; send files instead", name)),
+            Ok(m) if m.len() as usize > crate::files::MAX_FILE_BYTES => Err(format!(
+                "{} is too large to send (limit {} MB)",
+                name,
+                crate::files::MAX_FILE_BYTES / (1024 * 1024)
+            )),
+            Ok(_) => {
+                let p = path.clone();
+                tokio::task::spawn_blocking(move || std::fs::read(p))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| format!("Cannot read {}: {}", name, e)))
+            }
+            Err(e) => Err(format!("Cannot read {}: {}", name, e)),
+        };
+        let result = match read {
+            Ok(bytes) => crate::files::send_file(&app_handle, &name, None, bytes).await,
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(_) => sent += 1,
+            Err(e) => {
+                warn!("{}", e);
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match (sent, first_error) {
+        (0, Some(e)) => Err(DecentPasteError::Network(e)),
+        _ => Ok(sent),
+    }
 }

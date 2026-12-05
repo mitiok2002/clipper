@@ -10,7 +10,6 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
-
     if (Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) {
@@ -25,6 +24,8 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    // Photo access may have been granted in system settings meanwhile.
+    ClipperSyncService.onMediaPermissionChanged()
     // Once per launch, like Key Mapper: ask for copy detection if it is off.
     if (!promptedThisLaunch) {
       promptedThisLaunch = true

@@ -3,6 +3,7 @@ mod android_bridge;
 mod clipboard;
 mod commands;
 mod error;
+mod files;
 mod network;
 mod security;
 mod state;
@@ -147,6 +148,8 @@ pub fn run() {
             commands::get_clipboard_history,
             commands::set_clipboard,
             commands::copy_history_entry,
+            commands::get_media_folders,
+            commands::send_files,
             commands::clear_clipboard_history,
             commands::get_settings,
             commands::update_settings,
@@ -449,6 +452,77 @@ async fn compress_outgoing(
     }
 }
 
+/// Saves a file a peer sent (shared file, new phone screenshot) into the
+/// received-files folder and tells the UI. Android hands it to the sync service,
+/// which puts it in Downloads.
+async fn save_received_file(
+    app_handle: &AppHandle,
+    state: &AppState,
+    name: &str,
+    mime: Option<&str>,
+    bytes: &[u8],
+    from_device: &str,
+) {
+    let (accept, configured) = {
+        let s = state.settings.read().await;
+        (s.accept_files, s.received_files_dir.clone())
+    };
+    if !accept {
+        info!("Ignoring file {} from {}: receiving files is off", name, from_device);
+        return;
+    }
+    #[cfg(desktop)]
+    {
+        let _ = mime;
+        let dir = match files::resolve_dir(&configured, || app_handle.path().desktop_dir().ok()) {
+            Some(dir) => dir,
+            None => {
+                error!("No folder to save received files to");
+                return;
+            }
+        };
+        let bytes = bytes.to_vec();
+        let name_owned = name.to_string();
+        let saved =
+            tokio::task::spawn_blocking(move || files::save_unique(&dir, &name_owned, &bytes)).await;
+        match saved {
+            Ok(Ok(path)) => {
+                info!("Saved {} from {} to {:?}", name, from_device, path);
+                let _ = app_handle.emit(
+                    "file-received",
+                    serde_json::json!({
+                        "name": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                        "path": path.to_string_lossy(),
+                        "from": from_device,
+                    }),
+                );
+            }
+            Ok(Err(e)) => error!("Could not save {} from {}: {}", name, from_device, e),
+            Err(e) => error!("File save task failed: {}", e),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let mime = mime
+            .map(str::to_string)
+            .unwrap_or_else(|| files::guess_mime(name).to_string());
+        if android_bridge::save_file(name, &mime, &configured, bytes) {
+            info!("File {} from {} passed to Android for saving", name, from_device);
+            let _ = app_handle.emit(
+                "file-received",
+                serde_json::json!({ "name": name, "path": "", "from": from_device }),
+            );
+        } else {
+            warn!("Could not save file {} from {}: sync service not connected", name, from_device);
+        }
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app_handle, mime, bytes, configured);
+        info!("Ignoring file {} from {}: not supported on iOS", name, from_device);
+    }
+}
+
 /// Puts content received from a peer on this device's clipboard (or clears it).
 ///
 /// Android: written by the native sync service when connected, which works even
@@ -609,7 +683,13 @@ pub async fn start_network_services(
         .start(app_handle.clone(), state.settings.clone(), clipboard_tx.clone())
         .await;
     #[cfg(target_os = "android")]
-    android_bridge::start(clipboard_tx.clone(), clipboard_monitor.clone()).await;
+    android_bridge::start(
+        app_handle.clone(),
+        clipboard_tx.clone(),
+        clipboard_monitor.clone(),
+        state.settings.clone(),
+    )
+    .await;
     let clipboard_monitor_network = clipboard_monitor.clone();
 
     // Keep a handle so locking the vault can stop the monitor
@@ -668,6 +748,7 @@ pub async fn start_network_services(
                                     origin_device_id: identity.device_id.clone(),
                                     origin_device_name: identity.device_name.clone(),
                                     content_type: change.content.wire_content_type(),
+                                    file_name: None,
                                 };
 
                                 // 1. Send via gossipsub (fire-and-forget)
@@ -1193,6 +1274,18 @@ pub async fn start_network_services(
                                     continue;
                                 }
                                 decrypted_successfully = true;
+                                if let Some(name) = msg.file_name.as_deref() {
+                                    save_received_file(
+                                        &app_handle_network,
+                                        &state,
+                                        name,
+                                        msg.content_type.as_deref(),
+                                        &decrypted,
+                                        &msg.origin_device_name,
+                                    )
+                                    .await;
+                                    break;
+                                }
                                 let Some(content) =
                                     ClipContent::from_wire(msg.content_type.as_deref(), decrypted)
                                 else {

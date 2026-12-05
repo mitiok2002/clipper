@@ -126,6 +126,10 @@ pub struct ClipboardMessage {
     /// MIME type of the decrypted content. Absent means text (older peers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// Set for a file sent to be saved (e.g. a new phone screenshot), not put
+    /// on the clipboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

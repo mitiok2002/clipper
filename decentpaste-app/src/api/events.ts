@@ -19,6 +19,13 @@ export interface ClipboardSyncedFromBackgroundPayload {
   fromDevice: string;
 }
 
+/** A file from a peer (e.g. a phone screenshot) was saved on this device */
+export interface FileReceivedPayload {
+  name: string | null;
+  path: string;
+  from: string;
+}
+
 /** Payload for settings changed from system tray */
 export interface SettingsChangedPayload {
   auto_sync_enabled?: boolean;
@@ -44,6 +51,7 @@ interface EventListeners {
   appMinimizedToTray: EventHandler<void>[];
   vaultStatus: EventHandler<VaultStatus>[];
   settingsChanged: EventHandler<SettingsChangedPayload>[];
+  fileReceived: EventHandler<FileReceivedPayload>[];
 }
 
 class EventManager {
@@ -65,6 +73,7 @@ class EventManager {
     appMinimizedToTray: [],
     vaultStatus: [],
     settingsChanged: [],
+    fileReceived: [],
   };
 
   private unlistenFns: UnlistenFn[] = [];
@@ -121,6 +130,9 @@ class EventManager {
       }),
       listen<SettingsChangedPayload>('settings-changed', (e) => {
         this.listeners.settingsChanged.forEach((fn) => fn(e.payload));
+      }),
+      listen<FileReceivedPayload>('file-received', (e) => {
+        this.listeners.fileReceived.forEach((fn) => fn(e.payload));
       }),
     ]);
   }

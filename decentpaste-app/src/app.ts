@@ -2,10 +2,11 @@ import { store, type Toast, type View } from './state/store';
 import { eventManager } from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { icon, type IconName } from './components/icons';
 import { $, escapeHtml, formatTime, truncate } from './utils/dom';
 import { getErrorMessage } from './utils/error';
-import { isDesktop, isMac } from './utils/platform';
+import { isAndroid, isDesktop, isMac } from './utils/platform';
 import { checkForUpdates, downloadAndInstallUpdate, formatBytes, getDownloadPercentage } from './api/updater';
 import type { ClipboardEntry, DiscoveredPeer, ImageCompression, PairedPeer, SecretStorageMethod } from './api/types';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
@@ -56,6 +57,9 @@ class App {
     // Setup event listeners from backend
     await eventManager.setup();
     this.setupEventHandlers();
+    if (isDesktop()) {
+      await this.setupFileDrop();
+    }
 
     // Check vault status first - determines what data to load
     try {
@@ -789,6 +793,57 @@ class App {
         return;
       }
 
+      if (target.id === 'send-screenshots-toggle' || target.id === 'screenshots-folder-select') {
+        const oldSettings = store.get('settings');
+        const settings =
+          target.id === 'send-screenshots-toggle'
+            ? { ...oldSettings, send_new_screenshots: (target as HTMLInputElement).checked }
+            : { ...oldSettings, screenshots_folder: (target as HTMLSelectElement).value };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+          // Turning it on may ask for photo access; the folder list follows the grant.
+          if (settings.send_new_screenshots) {
+            [1500, 5000].forEach((ms) => setTimeout(() => void this.refreshMediaFolders(), ms));
+          }
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          if (target.id === 'send-screenshots-toggle') {
+            (target as HTMLInputElement).checked = oldSettings.send_new_screenshots;
+          } else {
+            (target as HTMLSelectElement).value = oldSettings.screenshots_folder;
+          }
+        }
+        return;
+      }
+
+      if (target.id === 'accept-files-toggle') {
+        const checked = (target as HTMLInputElement).checked;
+        const settings = { ...store.get('settings'), accept_files: checked };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          (target as HTMLInputElement).checked = !checked;
+        }
+        return;
+      }
+
+      if (target.id === 'received-files-input') {
+        const input = target as HTMLInputElement;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, received_files_dir: input.value.trim() };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          input.value = oldSettings.received_files_dir;
+        }
+        return;
+      }
+
       if (target.id === 'image-compression-select') {
         const select = target as HTMLSelectElement;
         const oldSettings = store.get('settings');
@@ -892,6 +947,10 @@ class App {
 
     eventManager.on('clipboardSent', (entry) => {
       store.addClipboardEntry(entry);
+    });
+
+    eventManager.on('fileReceived', (payload) => {
+      store.addToast(`Saved ${payload.name ?? 'file'} from ${payload.from}`, 'success', 4000);
     });
 
     eventManager.on('pairingRequest', (payload) => {
@@ -1145,6 +1204,10 @@ class App {
    * to prevent replay on subsequent updates.
    */
   private postRender(): void {
+    if (document.getElementById('screenshots-folder-select')) {
+      void this.refreshMediaFolders();
+    }
+
     const container = $('#clipboard-history-list');
     if (container && !container.classList.contains('no-stagger')) {
       // Let initial animations play, then disable for future updates
@@ -1183,6 +1246,72 @@ class App {
         contentEl.classList.toggle('font-mono', hideContent);
       }
     });
+  }
+
+  /** Files dropped on the window are sent to paired devices and saved there. */
+  private async setupFileDrop(): Promise<void> {
+    const overlay = document.createElement('div');
+    overlay.id = 'file-drop-overlay';
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;' +
+      'background:rgba(10,10,11,0.85);border:2px dashed rgba(45,212,191,0.6);border-radius:12px;' +
+      'color:rgba(255,255,255,0.85);font-size:15px;pointer-events:none;';
+    overlay.textContent = 'Drop to send to paired devices';
+    document.body.appendChild(overlay);
+
+    try {
+      await getCurrentWebview().onDragDropEvent(async (event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          overlay.style.display = 'flex';
+          return;
+        }
+        overlay.style.display = 'none';
+        if (payload.type !== 'drop' || payload.paths.length === 0) return;
+        if (store.get('vaultStatus') !== 'Unlocked') {
+          store.addToast('Unlock the app to send files', 'error');
+          return;
+        }
+        const count = payload.paths.length;
+        store.addToast(count === 1 ? 'Sending file…' : `Sending ${count} files…`, 'info');
+        try {
+          const sent = await commands.sendFiles(payload.paths);
+          store.addToast(
+            sent === count ? `Sent ${sent} file${sent === 1 ? '' : 's'}` : `Sent ${sent} of ${count} files`,
+            sent === count ? 'success' : 'error',
+          );
+        } catch (error) {
+          store.addToast(getErrorMessage(error), 'error', 5000);
+        }
+      });
+    } catch (error) {
+      console.error('File drop is not available:', error);
+    }
+  }
+
+  /** Photo folders reported by the phone; filled in after the settings view renders. */
+  private mediaFolders: string[] = [];
+
+  private mediaFolderOptions(selected: string): string {
+    const folders = this.mediaFolders.includes(selected) ? this.mediaFolders : [selected, ...this.mediaFolders];
+    return folders
+      .map((f) => {
+        const label = escapeHtml(f.replace(/\/$/, ''));
+        return `<option value="${escapeHtml(f)}" ${f === selected ? 'selected' : ''}>${label}</option>`;
+      })
+      .join('');
+  }
+
+  private async refreshMediaFolders(): Promise<void> {
+    try {
+      const folders = await commands.getMediaFolders();
+      if (folders.length === 0 || folders.join('|') === this.mediaFolders.join('|')) return;
+      this.mediaFolders = folders;
+      const select = document.getElementById('screenshots-folder-select') as HTMLSelectElement | null;
+      if (select) select.innerHTML = this.mediaFolderOptions(store.get('settings').screenshots_folder);
+    } catch (error) {
+      console.error('Failed to load photo folders', error);
+    }
   }
 
   private render(): void {
@@ -1572,6 +1701,62 @@ class App {
                 <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>Balanced</option>
                 <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>Smallest</option>
               </select>
+            </div>
+            ${
+              isAndroid()
+                ? `<div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Send new screenshots</span>
+                <span class="text-xs text-white/40">Each new screenshot is saved as a file on paired computers</span>
+              </div>
+              <input
+                type="checkbox"
+                id="send-screenshots-toggle"
+                ${settings.send_new_screenshots ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
+            <div class="flex items-center justify-between p-4 gap-4">
+              <div>
+                <span class="text-sm text-white/70 block">Screenshot folder</span>
+                <span class="text-xs text-white/40">Where this phone saves screenshots</span>
+              </div>
+              <select id="screenshots-folder-select" class="select max-w-[55%]">
+                ${this.mediaFolderOptions(settings.screenshots_folder)}
+              </select>
+            </div>`
+                : ''
+            }
+            <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Accept files</span>
+                <span class="text-xs text-white/40">Save files and screenshots that paired devices send${
+                  isDesktop() ? '. Drop files on this window to send them' : ''
+                }</span>
+              </div>
+              <input
+                type="checkbox"
+                id="accept-files-toggle"
+                ${settings.accept_files ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
+            <div class="p-4">
+              <span class="text-sm text-white/70 block">Folder for received files</span>
+              <span class="text-xs text-white/40 block mb-2">${
+                isDesktop() ? 'A folder path. Empty means the Desktop' : 'A folder inside Downloads. Empty means "Clipper"'
+              }</span>
+              <input
+                id="received-files-input"
+                type="text"
+                class="input w-full font-mono text-xs"
+                placeholder="${isDesktop() ? '~/Desktop' : 'Clipper'}"
+                value="${escapeHtml(settings.received_files_dir ?? '')}"
+              />
             </div>
             ${
               isDesktop()

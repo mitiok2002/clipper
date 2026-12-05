@@ -8,20 +8,27 @@
 //! carrying newline-delimited JSON:
 //!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
 //!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
+//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/"}
+//!                    | {"t":"notice","text":"..."}
+//!                    | {"t":"savefile","path":"<cache file>","name":"a.pdf","mime":"...","folder":"Clipper"}
 //!   service -> Rust: {"t":"copy","text":"..."}
 //!                    | {"t":"copyimage","data":"<base64>","force":true?} (force: shared by the user)
+//!                    | {"t":"file","name":"a.pdf","mime":"...","data":"<base64>"} (shared file or new screenshot)
+//!                    | {"t":"folders","list":["Pictures/Screenshots/", ...]} (photo folders)
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, error, info, warn};
 
 use crate::clipboard::content::ImageData;
 use crate::clipboard::{ClipContent, ClipboardChange, ClipboardMonitor};
+use crate::storage::AppSettings;
+use tauri::AppHandle;
 
 pub const SOCKET_NAME: &str = "clipper.sock";
 
@@ -39,6 +46,67 @@ enum Message {
         #[serde(default)]
         force: bool,
     },
+    Config { watch: bool, folder: String },
+    /// A short message the service shows as a toast (e.g. why a file was not sent).
+    Notice { text: String },
+    #[serde(rename = "savefile")]
+    SaveFile { path: String, name: String, mime: String, folder: String },
+    File {
+        name: String,
+        #[serde(default)]
+        mime: Option<String>,
+        data: String,
+    },
+    Folders { list: Vec<String> },
+}
+
+/// Photo folders on the phone, as last reported by the service (for the settings UI).
+static MEDIA_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn media_folders() -> Vec<String> {
+    MEDIA_FOLDERS.lock().unwrap().clone()
+}
+
+fn config_message(settings: &AppSettings) -> Message {
+    Message::Config {
+        watch: settings.send_new_screenshots,
+        folder: settings.screenshots_folder.clone(),
+    }
+}
+
+/// Hands a received file to the service, which saves it into Downloads/<folder>.
+/// The bytes go through a file in the app cache, not the socket.
+pub fn save_file(name: &str, mime: &str, folder: &str, bytes: &[u8]) -> bool {
+    if !is_connected() {
+        return false;
+    }
+    let Ok(data_dir) = crate::storage::get_data_dir() else {
+        return false;
+    };
+    let dir = data_dir.join("cache").join("incoming");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let path = dir.join(uuid::Uuid::new_v4().to_string());
+    if let Err(e) = std::fs::write(&path, bytes) {
+        error!("Android bridge: cannot stage received file: {}", e);
+        return false;
+    }
+    send(Message::SaveFile {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        mime: mime.to_string(),
+        folder: folder.to_string(),
+    })
+}
+
+/// Tells the service which folder to watch for new screenshots (after a settings change).
+pub fn send_config(settings: &AppSettings) -> bool {
+    let sent = send(config_message(settings));
+    if !sent {
+        warn!("Android sync service not connected; screenshot settings apply on reconnect");
+    }
+    sent
 }
 
 #[derive(Debug)]
@@ -111,7 +179,12 @@ fn send(msg: Message) -> bool {
 }
 
 /// Start listening for the native service. Safe to call more than once.
-pub async fn start(clipboard_tx: mpsc::Sender<ClipboardChange>, monitor: Arc<ClipboardMonitor>) {
+pub async fn start(
+    app: AppHandle,
+    clipboard_tx: mpsc::Sender<ClipboardChange>,
+    monitor: Arc<ClipboardMonitor>,
+    settings: Arc<RwLock<AppSettings>>,
+) {
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     if BRIDGE
         .set(Bridge {
@@ -158,10 +231,15 @@ pub async fn start(clipboard_tx: mpsc::Sender<ClipboardChange>, monitor: Arc<Cli
 
             let (read_half, mut write_half) = stream.into_split();
             let mut lines = BufReader::new(read_half).lines();
+            // A freshly started service does not know the screenshot settings yet.
+            if let Ok(mut json) = serde_json::to_string(&config_message(&*settings.read().await)) {
+                json.push('\n');
+                let _ = write_half.write_all(json.as_bytes()).await;
+            }
             loop {
                 tokio::select! {
                     line = lines.next_line() => match line {
-                        Ok(Some(line)) => handle_incoming(&line, &clipboard_tx, &monitor).await,
+                        Ok(Some(line)) => handle_incoming(&app, &line, &clipboard_tx, &monitor).await,
                         _ => break,
                     },
                     msg = out_rx.recv() => match msg {
@@ -186,12 +264,34 @@ pub async fn start(clipboard_tx: mpsc::Sender<ClipboardChange>, monitor: Arc<Cli
 }
 
 async fn handle_incoming(
+    app: &AppHandle,
     line: &str,
     clipboard_tx: &mpsc::Sender<ClipboardChange>,
     monitor: &ClipboardMonitor,
 ) {
     let mut force = false;
     let content = match serde_json::from_str::<Message>(line) {
+        Ok(Message::Folders { list }) => {
+            debug!("Android reported {} photo folders", list.len());
+            *MEDIA_FOLDERS.lock().unwrap() = list;
+            return;
+        }
+        Ok(Message::File { name, mime, data }) => {
+            use base64::Engine;
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                return;
+            };
+            info!("File from Android to send: {} ({} bytes)", name, bytes.len());
+            // Sending encrypts per peer: keep it off the bridge loop.
+            let app = app.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::files::send_file(&app, &name, mime.as_deref(), bytes).await {
+                    warn!("Could not send {}: {}", name, e);
+                    send(Message::Notice { text: e });
+                }
+            });
+            return;
+        }
         Ok(Message::Copy { text }) => {
             if text.is_empty() || text.len() > crate::network::MAX_CLIPBOARD_CONTENT_BYTES {
                 return;
