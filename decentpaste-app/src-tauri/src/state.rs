@@ -30,6 +30,9 @@ pub struct PendingClipboard {
     pub from_device: String,
 }
 
+/// Shared by the window (Tauri) and the background core: every field is an
+/// `Arc`, so clones are the same state. See `crate::core::state`.
+#[derive(Clone)]
 pub struct AppState {
     pub device_identity: Arc<RwLock<Option<DeviceIdentity>>>,
     pub settings: Arc<RwLock<AppSettings>>,
@@ -60,11 +63,11 @@ pub struct AppState {
     // =========================================================================
     /// Guard against concurrent reconnection attempts.
     /// Only one ensure_connected() operation runs at a time.
-    pub reconnect_in_progress: AtomicBool,
+    pub reconnect_in_progress: Arc<AtomicBool>,
 
     /// Count of pending dial attempts during reconnection.
     /// Decremented as connections succeed or fail.
-    pub pending_dials: AtomicUsize,
+    pub pending_dials: Arc<AtomicUsize>,
 
     /// Notified when all pending dials complete.
     /// Used by ensure_connected() to await completion.
@@ -126,8 +129,8 @@ impl AppState {
             clipboard_monitor: Arc::new(RwLock::new(None)), // Set when services start
 
             // Connection management
-            reconnect_in_progress: AtomicBool::new(false),
-            pending_dials: AtomicUsize::new(0),
+            reconnect_in_progress: Arc::new(AtomicBool::new(false)),
+            pending_dials: Arc::new(AtomicUsize::new(0)),
             dials_complete_notify: Arc::new(Notify::new()),
 
             // Sync message buffers (per-recipient)

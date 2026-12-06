@@ -205,6 +205,14 @@ export async function setupVaultWithPin(deviceName: string, pin: string): Promis
  * Generates a random 256-bit key stored in platform secure storage.
  * @param deviceName - The user's chosen device name
  */
+/**
+ * Set up a vault without a PIN: a random key kept in the system keychain or
+ * Android Keystore. The app then unlocks itself at every launch.
+ */
+export async function setupVaultWithDeviceKey(deviceName: string): Promise<void> {
+  return invoke('setup_vault_with_device_key', { deviceName });
+}
+
 export async function setupVaultWithSecureStorage(deviceName: string): Promise<void> {
   return invoke('setup_vault_with_secure_storage', { deviceName });
 }

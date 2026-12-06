@@ -26,8 +26,14 @@ pub struct AppSettings {
     /// Whether to hide clipboard content in the UI (privacy mode).
     /// When true, content is masked with dots.
     pub hide_clipboard_content: bool,
-    /// Auto-lock timeout in minutes. 0 means never auto-lock.
+    /// Lock the window after this many minutes without use. 0 means never.
+    /// Only the window is locked: sync keeps running.
     pub auto_lock_minutes: u32,
+    /// Keep the vault key in the OS keychain / Android Keystore so the app
+    /// unlocks itself at launch and syncs without a PIN.
+    pub remember_unlock: bool,
+    /// Desktop: start at login was turned on once by default.
+    pub autostart_initialized: bool,
     /// Send a copy only after it has stayed on the clipboard this long, so
     /// temporary rewrites (paste as plain text, snippets) are not synced.
     pub clipboard_settle_ms: u64,
@@ -62,7 +68,9 @@ impl Default for AppSettings {
             clipboard_poll_interval_ms: 500,
             auth_method: None,
             hide_clipboard_content: false,
-            auto_lock_minutes: 15,
+            auto_lock_minutes: 0,
+            remember_unlock: true,
+            autostart_initialized: false,
             clipboard_settle_ms: 1000,
             skip_sensitive_content: true,
             sync_clipboard_clear: true,

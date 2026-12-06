@@ -75,6 +75,34 @@ impl<R: Runtime> Decentsecret<R> {
         Ok(())
     }
 
+    /// Keep the vault key for unlocking at launch without a PIN.
+    /// Android: encrypted with a Keystore key that needs no user authentication.
+    pub fn store_device_key(&self, key: Vec<u8>) -> crate::Result<()> {
+        let _response: EmptyResponse = self
+            .0
+            .run_mobile_plugin("storeDeviceKey", StoreSecretRequest { secret: key })
+            .map_err(|e| self.map_plugin_error(e))?;
+        Ok(())
+    }
+
+    /// The kept vault key, or `SecretNotFound`.
+    pub fn retrieve_device_key(&self) -> crate::Result<Vec<u8>> {
+        let response: RetrieveSecretResponse = self
+            .0
+            .run_mobile_plugin("retrieveDeviceKey", ())
+            .map_err(|e| self.map_plugin_error(e))?;
+        Ok(response.secret)
+    }
+
+    /// Forget the kept vault key. Succeeds if there is none.
+    pub fn delete_device_key(&self) -> crate::Result<()> {
+        let _response: EmptyResponse = self
+            .0
+            .run_mobile_plugin("deleteDeviceKey", ())
+            .map_err(|e| self.map_plugin_error(e))?;
+        Ok(())
+    }
+
     /// Map native plugin errors to our error type.
     ///
     /// Native code returns structured errors that we parse here.

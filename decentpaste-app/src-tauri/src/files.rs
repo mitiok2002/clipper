@@ -11,11 +11,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
 use crate::network::{ClipboardMessage, NetworkCommand};
-use crate::state::AppState;
 
 /// Largest file sent in one message. Gossipsub carries up to 24 MB, and the
 /// encrypted bytes are base64-encoded on the wire (+33%).
@@ -24,7 +22,6 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Encrypts the file for each paired device and broadcasts it. Returns how many
 /// devices it was sent to. Files are not buffered for offline devices.
 pub async fn send_file(
-    app: &AppHandle,
     name: &str,
     mime: Option<&str>,
     bytes: Vec<u8>,
@@ -37,7 +34,7 @@ pub async fn send_file(
             MAX_FILE_BYTES / (1024 * 1024)
         ));
     }
-    let state = app.state::<AppState>();
+    let state = crate::sync_core::state();
     let identity = state
         .device_identity
         .read()
@@ -85,7 +82,7 @@ pub async fn send_file(
         }
     }
     info!("File {} ({} bytes) sent to {} device(s)", name, bytes.len(), sent);
-    let _ = app.emit(
+    crate::sync_core::emit(
         "file-sent",
         serde_json::json!({ "name": name, "devices": sent }),
     );

@@ -1,4 +1,18 @@
 {
+  "app": {
+    "windows": [
+      {
+        "title": "DecentPaste",
+        "width": 420,
+        "height": 700,
+        "minWidth": 350,
+        "minHeight": 500,
+        "resizable": true,
+        "center": true,
+        "visible": false
+      }
+    ]
+  },
   "bundle": {
     "createUpdaterArtifacts": true,
     "macOS": {

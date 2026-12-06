@@ -96,7 +96,6 @@ pub struct PendingClipboardResponse {
 /// Returns the pending clipboard content if any was waiting.
 #[tauri::command]
 pub async fn process_pending_clipboard(
-    app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<PendingClipboardResponse>> {
     use tracing::info;
@@ -122,7 +121,7 @@ pub async fn process_pending_clipboard(
 
         // Try to copy to clipboard
         if let Err(e) =
-            crate::clipboard::monitor::set_clipboard_content(&app_handle, &pending.content)
+            crate::clipboard::monitor::set_clipboard_content(&pending.content)
         {
             tracing::error!("Failed to set pending clipboard: {}", e);
             return Err(DecentPasteError::Clipboard(e.to_string()));
@@ -452,8 +451,8 @@ pub async fn get_clipboard_history(
 }
 
 #[tauri::command]
-pub async fn set_clipboard(app_handle: AppHandle, content: String) -> Result<()> {
-    crate::clipboard::monitor::set_clipboard_content(&app_handle, &content)
+pub async fn set_clipboard(content: String) -> Result<()> {
+    crate::clipboard::monitor::set_clipboard_content(&content)
         .map_err(DecentPasteError::Clipboard)
 }
 
@@ -461,7 +460,6 @@ pub async fn set_clipboard(app_handle: AppHandle, content: String) -> Result<()>
 /// image only while it is still in the in-memory image cache.
 #[tauri::command]
 pub async fn copy_history_entry(
-    app_handle: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<()> {
@@ -489,7 +487,7 @@ pub async fn copy_history_entry(
             return Ok(());
         }
     }
-    crate::clipboard::monitor::set_clipboard(&app_handle, &content)
+    crate::clipboard::monitor::set_clipboard(&content)
         .map_err(DecentPasteError::Clipboard)
 }
 
@@ -512,11 +510,15 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings> {
 }
 
 #[tauri::command]
-pub async fn update_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<()> {
+pub async fn update_settings(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<()> {
     // Check if device name changed
-    let old_device_name = {
+    let (old_device_name, old_remember) = {
         let current = state.settings.read().await;
-        current.device_name.clone()
+        (current.device_name.clone(), current.remember_unlock)
     };
     let name_changed = old_device_name != settings.device_name;
 
@@ -530,6 +532,17 @@ pub async fn update_settings(state: State<'_, AppState>, settings: AppSettings) 
 
     #[cfg(target_os = "android")]
     crate::android_bridge::send_config(&settings);
+
+    let device_method = load_auth_method().ok().flatten() == Some(AuthMethod::Device);
+    if settings.remember_unlock != old_remember && !device_method {
+        if settings.remember_unlock {
+            if let Some(ref m) = *state.vault_manager.read().await {
+                crate::vault::device_key::remember(&app_handle, m).await;
+            }
+        } else {
+            crate::vault::device_key::forget(&app_handle).await;
+        }
+    }
 
     // If device name changed, broadcast the new name to all peers
     if name_changed {
@@ -608,6 +621,9 @@ use tauri_plugin_decentsecret::{DecentsecretExt, SecretStorageStatus};
 /// - Unlocked: Vault is open and data is accessible
 #[tauri::command]
 pub async fn get_vault_status(state: State<'_, AppState>) -> Result<VaultStatus> {
+    // The launch may still be unlocking with the device key.
+    crate::wait_until_initialized().await;
+
     // First check if vault file exists
     let vault_exists = VaultManager::exists().unwrap_or(false);
 
@@ -618,10 +634,15 @@ pub async fn get_vault_status(state: State<'_, AppState>) -> Result<VaultStatus>
         return Ok(VaultStatus::NotSetup);
     }
 
-    // Vault exists - check if it's unlocked
-    let manager = state.vault_manager.read().await;
-    if manager.as_ref().is_some_and(|m| m.is_open()) {
-        Ok(VaultStatus::Unlocked)
+    // Vault exists. If it is open, the window may still be locked.
+    let open = state
+        .vault_manager
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|m| m.is_open());
+    if open {
+        Ok(*state.vault_status.read().await)
     } else {
         Ok(VaultStatus::Locked)
     }
@@ -652,6 +673,49 @@ pub async fn get_vault_auth_method() -> Result<Option<AuthMethod>> {
         return Ok(None);
     }
     load_auth_method()
+}
+
+/// Set up a new vault without a PIN: a random key kept in the OS keychain or
+/// the Android Keystore. The device's own lock protects it, and the app
+/// unlocks itself at every launch.
+#[tauri::command]
+pub async fn setup_vault_with_device_key(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    device_name: String,
+) -> Result<()> {
+    info!("Setting up vault with a device key for device: {}", device_name);
+
+    let mut manager = VaultManager::new();
+    manager.create_with_random_key()?;
+    if let Err(e) = crate::vault::device_key::store_required(&app_handle, &manager).await {
+        // Without the kept key this vault could never be opened again.
+        let _ = manager.destroy();
+        return Err(DecentPasteError::SecureStorage(format!(
+            "Could not keep the key in secure storage: {}",
+            e
+        )));
+    }
+
+    let identity = crate::security::generate_device_identity(&device_name);
+    manager.set_device_identity(&identity)?;
+    let keypair = libp2p::identity::Keypair::generate_ed25519();
+    manager.set_libp2p_keypair(&keypair)?;
+    manager.flush()?;
+    save_auth_method(AuthMethod::Device)?;
+
+    {
+        let mut settings = state.settings.write().await;
+        settings.device_name = device_name;
+        settings.auth_method = Some("device".to_string());
+        settings.remember_unlock = true;
+        settings.auto_lock_minutes = 0;
+        save_settings(&settings)?;
+    }
+
+    finish_unlock(&state, manager).await;
+    info!("Vault setup with device key completed");
+    Ok(())
 }
 
 /// Set up a new vault with secure storage (biometric/keyring).
@@ -690,6 +754,8 @@ pub async fn setup_vault_with_secure_storage(
     // Save auth method to disk
     save_auth_method(AuthMethod::SecureStorage)?;
 
+    remember_if_enabled(&app_handle, &state, &manager).await;
+
     // Update app state
     {
         let mut vault_manager = state.vault_manager.write().await;
@@ -713,7 +779,7 @@ pub async fn setup_vault_with_secure_storage(
     }
 
     // Start network and clipboard services BEFORE emitting event
-    if let Err(e) = crate::start_network_services(app_handle.clone()).await {
+    if let Err(e) = crate::start_network_services().await {
         tracing::error!("Failed to start network services: {}", e);
     }
 
@@ -765,6 +831,8 @@ pub async fn setup_vault_with_pin(
     // Save auth method to disk
     save_auth_method(AuthMethod::Pin)?;
 
+    remember_if_enabled(&app_handle, &state, &manager).await;
+
     // Update app state
     {
         let mut vault_manager = state.vault_manager.write().await;
@@ -788,7 +856,7 @@ pub async fn setup_vault_with_pin(
     }
 
     // Start network and clipboard services BEFORE emitting event
-    if let Err(e) = crate::start_network_services(app_handle.clone()).await {
+    if let Err(e) = crate::start_network_services().await {
         tracing::error!("Failed to start network services: {}", e);
     }
 
@@ -853,6 +921,8 @@ pub async fn setup_vault_with_secure_storage_and_pin(
     // Save auth method to disk
     save_auth_method(AuthMethod::SecureStorageWithPin)?;
 
+    remember_if_enabled(&app_handle, &state, &manager).await;
+
     // Update app state
     {
         let mut vault_manager = state.vault_manager.write().await;
@@ -876,7 +946,7 @@ pub async fn setup_vault_with_secure_storage_and_pin(
     }
 
     // Start network and clipboard services BEFORE emitting event
-    if let Err(e) = crate::start_network_services(app_handle.clone()).await {
+    if let Err(e) = crate::start_network_services().await {
         tracing::error!("Failed to start network services: {}", e);
     }
 
@@ -887,18 +957,11 @@ pub async fn setup_vault_with_secure_storage_and_pin(
     Ok(())
 }
 
-/// Unlock an existing vault using the appropriate auth method.
+/// Unlock with the stored auth method: PIN, keychain/biometric, or both.
 ///
-/// Auto-detects the auth method from the stored config:
-/// - SecureStorage: Triggers biometric prompt (mobile) or retrieves from keyring (desktop)
-/// - Pin: Requires the PIN parameter
-/// - SecureStorageWithPin (desktop): Retrieves encrypted key from keychain, decrypts with PIN
-///
-/// On success, loads all encrypted data from the vault into app state
-/// and starts network/clipboard services.
-///
-/// # Arguments
-/// * `pin` - Optional PIN (required if auth method is Pin or SecureStorageWithPin)
+/// If the vault is already open (only the window was locked), this just checks
+/// the credentials and shows the window again: sync never stopped. Otherwise it
+/// opens the vault, loads its data and starts network/clipboard services.
 #[tauri::command]
 pub async fn unlock_vault(
     app_handle: AppHandle,
@@ -907,24 +970,60 @@ pub async fn unlock_vault(
 ) -> Result<()> {
     info!("Attempting to unlock vault");
 
-    // Load the auth method to determine which unlock path to use
     let auth_method = load_auth_method()?.ok_or_else(|| {
         DecentPasteError::Storage("No auth method configured - vault may be corrupted".into())
     })?;
 
-    let mut manager = VaultManager::new();
+    let already_open = state
+        .vault_manager
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|m| m.is_open());
 
+    let mut manager = VaultManager::new();
+    open_with_auth(&app_handle, &mut manager, auth_method, pin).await?;
+
+    if already_open {
+        drop(manager);
+        *state.vault_status.write().await = VaultStatus::Unlocked;
+        let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+        info!("Window unlocked");
+        return Ok(());
+    }
+
+    remember_if_enabled(&app_handle, &state, &manager).await;
+    finish_unlock(&state, manager).await;
+    info!("Vault unlocked successfully");
+    Ok(())
+}
+
+/// Opens `manager` with the user's credentials for `auth_method`.
+async fn open_with_auth(
+    app_handle: &AppHandle,
+    manager: &mut VaultManager,
+    auth_method: AuthMethod,
+    pin: Option<String>,
+) -> Result<()> {
     match auth_method {
         AuthMethod::SecureStorage => {
             info!("Unlocking with secure storage");
-            manager.open_with_secure_storage(&app_handle).await?;
+            manager.open_with_secure_storage(app_handle).await
         }
         AuthMethod::Pin => {
             let pin = pin.ok_or_else(|| {
                 DecentPasteError::InvalidInput("PIN required for PIN-based vault".into())
             })?;
             info!("Unlocking with PIN");
-            manager.open_with_pin(&pin)?;
+            // Argon2id takes a moment; keep it off the async workers.
+            let opened = tauri::async_runtime::spawn_blocking(move || {
+                let mut m = VaultManager::new();
+                m.open_with_pin(&pin).map(|()| m)
+            })
+            .await
+            .map_err(|e| DecentPasteError::Storage(format!("Unlock task failed: {}", e)))??;
+            *manager = opened;
+            Ok(())
         }
         #[cfg(desktop)]
         AuthMethod::SecureStorageWithPin => {
@@ -933,122 +1032,65 @@ pub async fn unlock_vault(
             })?;
             info!("Unlocking with secure storage + PIN");
             manager
-                .open_with_secure_storage_and_pin(&app_handle, &pin)
-                .await?;
+                .open_with_secure_storage_and_pin(app_handle, &pin)
+                .await
+        }
+        AuthMethod::Device => {
+            info!("Unlocking with the device key");
+            *manager = crate::vault::device_key::open(app_handle).await.ok_or_else(|| {
+                DecentPasteError::SecureStorage("The device key is missing from secure storage".into())
+            })?;
+            Ok(())
         }
     }
-
-    // Load data from vault into app state
-    if let Ok(Some(identity)) = manager.get_device_identity() {
-        let mut device_identity = state.device_identity.write().await;
-        *device_identity = Some(identity);
-    }
-
-    if let Ok(peers) = manager.get_paired_peers() {
-        let mut paired_peers = state.paired_peers.write().await;
-        *paired_peers = peers;
-    }
-
-    if let Ok(history) = manager.get_clipboard_history() {
-        let mut clipboard_history = state.clipboard_history.write().await;
-        *clipboard_history = history;
-    }
-
-    // Update vault state
-    {
-        let mut vault_manager = state.vault_manager.write().await;
-        *vault_manager = Some(manager);
-    }
-    {
-        let mut vault_status = state.vault_status.write().await;
-        *vault_status = VaultStatus::Unlocked;
-    }
-
-    // Start network and clipboard services BEFORE emitting event
-    if let Err(e) = crate::start_network_services(app_handle.clone()).await {
-        tracing::error!("Failed to start network services: {}", e);
-    }
-
-    // Emit vault status change AFTER network is ready
-    let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
-
-    info!("Vault unlocked successfully");
-    Ok(())
 }
 
-/// Lock the vault, flushing all data and clearing keys from memory.
-///
-/// After locking, the user must enter their PIN to access data again.
+/// Loads an opened vault into app state, starts network/clipboard services and
+/// tells the window. Used by `unlock_vault` and by the unlock at launch.
+pub(crate) async fn finish_unlock(state: &AppState, manager: VaultManager) {
+    if let Ok(Some(identity)) = manager.get_device_identity() {
+        *state.device_identity.write().await = Some(identity);
+    }
+    if let Ok(peers) = manager.get_paired_peers() {
+        *state.paired_peers.write().await = peers;
+    }
+    if let Ok(history) = manager.get_clipboard_history() {
+        *state.clipboard_history.write().await = history;
+    }
+    *state.vault_manager.write().await = Some(manager);
+    *state.vault_status.write().await = VaultStatus::Unlocked;
+
+    // Start network and clipboard services BEFORE emitting the event
+    if let Err(e) = crate::start_network_services().await {
+        tracing::error!("Failed to start network services: {}", e);
+    }
+    crate::sync_core::emit("vault-status", VaultStatus::Unlocked);
+}
+
+/// Keeps the vault key as the device unlock key when the setting allows it.
+async fn remember_if_enabled(app_handle: &AppHandle, state: &AppState, manager: &VaultManager) {
+    if state.settings.read().await.remember_unlock {
+        crate::vault::device_key::remember(app_handle, manager).await;
+    }
+}
+
+/// Lock the window. Sync keeps running: the vault stays open, so paired devices
+/// keep syncing while the window asks for the PIN.
 #[tauri::command]
 pub async fn lock_vault(app_handle: AppHandle, state: State<'_, AppState>) -> Result<()> {
-    use tracing::info;
-
-    use zeroize::Zeroize;
-
-    info!("Locking vault");
-
-    // Flush current state to vault before locking (safety net - data should already be persisted)
+    let open = state
+        .vault_manager
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|m| m.is_open());
+    if !open || load_auth_method()? == Some(AuthMethod::Device) {
+        return Ok(());
+    }
     let _ = state.flush_all_to_vault().await;
-
-    // Stop network and clipboard services. Without this, sync continues behind the lock
-    // screen and every received entry is dropped, because flushing needs an open vault.
-    {
-        let tx = state.network_command_tx.write().await.take();
-        if let Some(tx) = tx {
-            let _ = tx.send(NetworkCommand::Shutdown).await;
-        }
-    }
-    if let Some(monitor) = state.clipboard_monitor.write().await.take() {
-        monitor.stop().await;
-    }
-
-    // Clear the start guard so unlocking brings the services back up.
-    crate::mark_services_stopped();
-
-    // Lock the vault (clears encryption key from memory)
-    {
-        let mut manager = state.vault_manager.write().await;
-        if let Some(ref mut m) = *manager {
-            m.lock()?;
-        }
-        *manager = None;
-    }
-
-    // Wipe key material and plaintext history from memory - the lock is meaningless if
-    // the per-peer shared secrets and the device private key stay resident.
-    {
-        let mut paired_peers = state.paired_peers.write().await;
-        for peer in paired_peers.iter_mut() {
-            peer.shared_secret.zeroize();
-        }
-        paired_peers.clear();
-    }
-    {
-        let mut device_identity = state.device_identity.write().await;
-        if let Some(identity) = device_identity.as_mut() {
-            if let Some(private_key) = identity.private_key.as_mut() {
-                private_key.zeroize();
-            }
-        }
-        *device_identity = None;
-    }
-    state.clipboard_history.write().await.clear();
-    state.message_buffers.write().await.clear();
-    state.ready_peers.write().await.clear();
-    state.discovered_peers.write().await.clear();
-    state.pairing_sessions.write().await.clear();
-
-
-    // Update status
-    {
-        let mut vault_status = state.vault_status.write().await;
-        *vault_status = VaultStatus::Locked;
-    }
-
-    // Emit vault status change
+    *state.vault_status.write().await = VaultStatus::Locked;
     let _ = app_handle.emit("vault-status", VaultStatus::Locked);
-
-    info!("Vault locked successfully");
+    info!("Window locked; sync keeps running");
     Ok(())
 }
 
@@ -1071,6 +1113,17 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
         // Log but don't fail - key may not exist if using PIN auth
         debug!("Could not delete secure storage key (may not exist): {}", e);
     }
+
+    crate::vault::device_key::forget(&app_handle).await;
+
+    // Stop sync: the keys it uses are about to be destroyed.
+    if let Some(tx) = state.network_command_tx.write().await.take() {
+        let _ = tx.send(NetworkCommand::Shutdown).await;
+    }
+    if let Some(monitor) = state.clipboard_monitor.write().await.take() {
+        monitor.stop().await;
+    }
+    crate::mark_services_stopped();
 
     // Destroy the vault files
     {
@@ -1283,16 +1336,19 @@ pub async fn handle_shared_content(
     state: State<'_, AppState>,
     content: String,
 ) -> Result<ShareResult> {
-    use crate::vault::VaultStatus;
-
     info!(
         "Handling shared content from share intent ({} chars)",
         content.len()
     );
 
-    // 1. Check vault is unlocked
-    let vault_status = *state.vault_status.read().await;
-    if vault_status != VaultStatus::Unlocked {
+    // 1. Check vault is open (a locked window does not matter)
+    let open = state
+        .vault_manager
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|m| m.is_open());
+    if !open {
         return Err(DecentPasteError::VaultLocked);
     }
 
@@ -1475,7 +1531,7 @@ pub async fn get_media_folders() -> Result<Vec<String>> {
 /// Sends files from disk (dropped on the window) to paired devices.
 /// Returns how many were sent; the first error is returned if none could be.
 #[tauri::command]
-pub async fn send_files(app_handle: AppHandle, paths: Vec<String>) -> Result<usize> {
+pub async fn send_files(paths: Vec<String>) -> Result<usize> {
     let mut sent = 0;
     let mut first_error = None;
     for path in paths {
@@ -1501,7 +1557,7 @@ pub async fn send_files(app_handle: AppHandle, paths: Vec<String>) -> Result<usi
             Err(e) => Err(format!("Cannot read {}: {}", name, e)),
         };
         let result = match read {
-            Ok(bytes) => crate::files::send_file(&app_handle, &name, None, bytes).await,
+            Ok(bytes) => crate::files::send_file(&name, None, bytes).await,
             Err(e) => Err(e),
         };
         match result {

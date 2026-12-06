@@ -8,6 +8,9 @@ mod network;
 mod security;
 mod state;
 mod storage;
+mod sync_core;
+#[cfg(target_os = "android")]
+mod headless;
 mod tray;
 pub mod vault;
 
@@ -29,16 +32,24 @@ use vault::{VaultManager, VaultStatus};
 /// Track whether network services have been started (to prevent double-start)
 static SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Sets up logging once per process: the window and the Android background core
+/// may both start in the same process.
+pub(crate) fn init_logging() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "decentpaste_app=debug,libp2p=info".into()),
+            )
+            .with(tracing_subscriber::fmt::layer())
+            .try_init();
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Initialize tracing
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "decentpaste_app=debug,libp2p=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    init_logging();
 
     info!("Starting DecentPaste...");
 
@@ -52,19 +63,18 @@ pub fn run() {
 
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        let _ = app
-            .get_webview_window("main")
-            .expect("no main window")
-            .set_focus();
+        // Opening the app again shows the window of the one already running.
+        show_main_window(app);
     }));
 
     // Secure secret storage plugin (biometric on mobile, keyring on desktop)
     let builder = builder.plugin(tauri_plugin_decentsecret::init());
 
     builder
-        .manage(AppState::new())
+        .manage(sync_core::state().clone())
         .setup(|app| {
             let app_handle = app.handle().clone();
+            sync_core::set_app(app_handle.clone());
 
             // Setup system tray and window close interception (desktop only)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -92,9 +102,10 @@ pub fn run() {
                 }
 
                 use tauri_plugin_autostart::MacosLauncher;
+                // Started at login with --hidden: stay in the menu bar.
                 app.handle().plugin(tauri_plugin_autostart::init(
                     MacosLauncher::LaunchAgent,
-                    None,
+                    Some(vec![LAUNCHED_HIDDEN_ARG]),
                 ))?;
 
                 // Global shortcut to show/focus window (CommandOrControl+Shift+D)
@@ -124,9 +135,12 @@ pub fn run() {
 
             // Initialize app state
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = initialize_app(app_handle).await {
+                if let Err(e) = initialize_app(app_handle.clone()).await {
                     error!("Failed to initialize app: {}", e);
                 }
+                mark_initialized();
+                #[cfg(desktop)]
+                show_window_if_needed(&app_handle).await;
             });
 
             Ok(())
@@ -164,6 +178,7 @@ pub fn run() {
             #[cfg(desktop)]
             commands::setup_vault_with_secure_storage_and_pin,
             commands::unlock_vault,
+            commands::setup_vault_with_device_key,
             commands::lock_vault,
             commands::reset_vault,
             commands::flush_vault,
@@ -238,10 +253,7 @@ pub fn run() {
                                     pending.from_device,
                                     pending.content.len()
                                 );
-                                if let Err(e) = clipboard::monitor::set_clipboard_content(
-                                    &app_handle_clone,
-                                    &pending.content,
-                                ) {
+                                if let Err(e) = clipboard::monitor::set_clipboard_content(&pending.content) {
                                     error!("Failed to set pending clipboard: {}", e);
                                 } else {
                                     info!("Pending clipboard copied successfully");
@@ -344,17 +356,47 @@ async fn initialize_app(
     // Initialize data directory first (required for all storage operations)
     init_data_dir(&app_handle)?;
 
-    let state = app_handle.state::<AppState>();
+    let state = sync_core::state();
+    let _init = sync_core::init_lock().await;
 
     // Load settings (always available - not sensitive)
-    let settings = load_settings().unwrap_or_default();
+    #[allow(unused_mut)]
+    let mut settings = load_settings().unwrap_or_default();
+    #[cfg(desktop)]
+    enable_autostart_once(&app_handle, &mut settings);
     {
         let mut s = state.settings.write().await;
         *s = settings.clone();
     }
 
+    // The background core (Android service) may already have unlocked and started
+    // sync in this process before the window opened.
+    let already_open = state
+        .vault_manager
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|m| m.is_open());
+    if already_open {
+        let status = *state.vault_status.read().await;
+        sync_core::emit("vault-status", status);
+        info!("Window opened; the core was already running");
+        return Ok(());
+    }
+
     // Check vault status
     let vault_exists = VaultManager::exists().unwrap_or(false);
+
+    // Unlock with the device key, so sync starts without a PIN.
+    let device_method = vault::load_auth_method().ok().flatten() == Some(vault::AuthMethod::Device);
+    if vault_exists && (settings.remember_unlock || device_method) {
+        if let Some(manager) = crate::vault::device_key::open(&app_handle).await {
+            commands::finish_unlock(&state, manager).await;
+            info!("Vault unlocked at launch with the device key; sync started");
+            return Ok(());
+        }
+    }
+
     let vault_status = if vault_exists {
         VaultStatus::Locked
     } else {
@@ -372,9 +414,6 @@ async fn initialize_app(
         "Vault status: {:?} - waiting for authentication before starting services",
         vault_status
     );
-
-    // Don't start network/clipboard services here.
-    // They will be started after vault is unlocked via start_network_services().
 
     info!("DecentPaste initialized - vault authentication required");
     Ok(())
@@ -456,7 +495,6 @@ async fn compress_outgoing(
 /// received-files folder and tells the UI. Android hands it to the sync service,
 /// which puts it in Downloads.
 async fn save_received_file(
-    app_handle: &AppHandle,
     state: &AppState,
     name: &str,
     mime: Option<&str>,
@@ -474,7 +512,7 @@ async fn save_received_file(
     #[cfg(desktop)]
     {
         let _ = mime;
-        let dir = match files::resolve_dir(&configured, || app_handle.path().desktop_dir().ok()) {
+        let dir = match files::resolve_dir(&configured, || sync_core::app().and_then(|a| a.path().desktop_dir().ok())) {
             Some(dir) => dir,
             None => {
                 error!("No folder to save received files to");
@@ -488,7 +526,7 @@ async fn save_received_file(
         match saved {
             Ok(Ok(path)) => {
                 info!("Saved {} from {} to {:?}", name, from_device, path);
-                let _ = app_handle.emit(
+                sync_core::emit(
                     "file-received",
                     serde_json::json!({
                         "name": path.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -508,7 +546,7 @@ async fn save_received_file(
             .unwrap_or_else(|| files::guess_mime(name).to_string());
         if android_bridge::save_file(name, &mime, &configured, bytes) {
             info!("File {} from {} passed to Android for saving", name, from_device);
-            let _ = app_handle.emit(
+            sync_core::emit(
                 "file-received",
                 serde_json::json!({ "name": name, "path": "", "from": from_device }),
             );
@@ -518,7 +556,7 @@ async fn save_received_file(
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app_handle, mime, bytes, configured);
+        let _ = (mime, bytes, configured);
         info!("Ignoring file {} from {}: not supported on iOS", name, from_device);
     }
 }
@@ -528,7 +566,6 @@ async fn save_received_file(
 /// Android: written by the native sync service when connected, which works even
 /// while the UI is in the background. Otherwise mobile queues text until resume.
 async fn apply_received_content(
-    app_handle: &AppHandle,
     state: &AppState,
     monitor: &ClipboardMonitor,
     content: &ClipContent,
@@ -562,7 +599,7 @@ async fn apply_received_content(
     }
 
     if content.is_clear() {
-        if let Err(e) = clipboard::monitor::clear_clipboard_content(app_handle) {
+        if let Err(e) = clipboard::monitor::clear_clipboard_content() {
             error!("Failed to clear clipboard: {}", e);
         }
         return;
@@ -574,7 +611,7 @@ async fn apply_received_content(
     let is_foreground = true;
 
     if is_foreground {
-        if let Err(e) = clipboard::monitor::set_clipboard(app_handle, content) {
+        if let Err(e) = clipboard::monitor::set_clipboard(content) {
             error!("Failed to set clipboard: {}", e);
         }
     } else {
@@ -591,17 +628,145 @@ async fn apply_received_content(
     let _ = (state, from_device);
 }
 
-/// Mark network services as stopped so a later unlock starts them again.
-/// Called by `lock_vault` after it has torn the services down.
+/// Mark network services as stopped so a later setup starts them again.
+/// Called by `reset_vault` after it has torn the services down.
+/// Paired peers with their last-known addresses, used to dial them when mDNS has not
+/// (re)discovered them.
+pub(crate) async fn paired_peer_addresses(state: &AppState) -> Vec<(String, Vec<String>)> {
+    state
+        .paired_peers
+        .read()
+        .await
+        .iter()
+        .filter(|p| !p.last_known_addresses.is_empty())
+        .map(|p| (p.peer_id.clone(), p.last_known_addresses.clone()))
+        .collect()
+}
+
+/// Every 20 s, redial paired devices that are not connected. mDNS alone can miss a peer
+/// for minutes (multicast dropped, interface came up late); this keeps sync self-healing.
+/// Ends when the network manager is shut down (the channel closes).
+fn spawn_paired_redial(tx: mpsc::Sender<NetworkCommand>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if tx.is_closed() {
+                return;
+            }
+            let state = sync_core::state();
+            let ready = state.ready_peers.read().await.clone();
+            let missing: Vec<_> = paired_peer_addresses(state)
+                .await
+                .into_iter()
+                .filter(|(id, _)| !ready.contains(id))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            debug!("Redialing {} paired peer(s) that are not connected", missing.len());
+            if tx
+                .send(NetworkCommand::ReconnectPeers {
+                    paired_peer_addresses: missing,
+                })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+}
+
+/// Called when the OS reports a network change: rebuild the swarm and redial paired peers.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) async fn refresh_network() {
+    let state = sync_core::state();
+    let Some(tx) = state.network_command_tx.read().await.clone() else {
+        return;
+    };
+    let _ = tx.send(NetworkCommand::RefreshNetwork).await;
+    let paired_peer_addresses = paired_peer_addresses(state).await;
+    let _ = tx
+        .send(NetworkCommand::ReconnectPeers {
+            paired_peer_addresses,
+        })
+        .await;
+}
+
 pub fn mark_services_stopped() {
     SERVICES_STARTED.store(false, Ordering::SeqCst);
 }
 
+/// Argument the login item starts the app with, so it stays in the menu bar.
+#[cfg(desktop)]
+const LAUNCHED_HIDDEN_ARG: &str = "--hidden";
+
+/// The window starts hidden (macOS). Show it when the user opened the app
+/// themselves, or when it needs them: first setup, or a PIN to unlock.
+#[cfg(desktop)]
+async fn show_window_if_needed(app: &AppHandle) {
+    let hidden_launch = std::env::args().any(|a| a == LAUNCHED_HIDDEN_ARG);
+    let unlocked = *app.state::<AppState>().vault_status.read().await == VaultStatus::Unlocked;
+    if !hidden_launch || !unlocked {
+        show_main_window(app);
+    } else {
+        info!("Started at login: running in the menu bar");
+    }
+}
+
+/// Shows and focuses the main window.
+#[cfg(desktop)]
+pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Turns on start at login once, on the first launch of a release build. After
+/// that the user's choice in Settings stands.
+#[cfg(desktop)]
+fn enable_autostart_once(app: &AppHandle, settings: &mut storage::AppSettings) {
+    if settings.autostart_initialized || cfg!(debug_assertions) {
+        return;
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    match app.autolaunch().enable() {
+        Ok(()) => info!("Start at login turned on"),
+        Err(e) => warn!("Could not turn on start at login: {}", e),
+    }
+    settings.autostart_initialized = true;
+    if let Err(e) = storage::save_settings(settings) {
+        warn!("Failed to save settings: {}", e);
+    }
+}
+
+/// Set once launch has finished deciding the vault status (including the unlock
+/// with the device key), so the window does not show the PIN screen meanwhile.
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static INITIALIZED_NOTIFY: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+pub(crate) fn mark_initialized() {
+    INITIALIZED.store(true, Ordering::SeqCst);
+    INITIALIZED_NOTIFY.notify_waiters();
+}
+
+/// Waits (at most a few seconds) until launch has set the vault status.
+pub async fn wait_until_initialized() {
+    let notified = INITIALIZED_NOTIFY.notified();
+    if INITIALIZED.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), notified).await;
+}
+
 /// Start network and clipboard services after vault is unlocked.
 /// This is called from unlock_vault/setup_vault commands.
-pub async fn start_network_services(
-    app_handle: AppHandle,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Prevent double-start
     if SERVICES_STARTED.swap(true, Ordering::SeqCst) {
         warn!("Network services already started, skipping");
@@ -612,7 +777,7 @@ pub async fn start_network_services(
     // networking again for the rest of the process lifetime.
     let mut start_guard = ServicesStartGuard { armed: true };
 
-    let state = app_handle.state::<AppState>();
+    let state = sync_core::state();
 
     // Get device identity from state (loaded from vault during unlock)
     let identity = {
@@ -649,6 +814,8 @@ pub async fn start_network_services(
         *tx = Some(network_cmd_tx.clone());
     }
 
+    spawn_paired_redial(network_cmd_tx.clone());
+
     // Get device name for network identification
     let device_name = identity.device_name.clone();
 
@@ -680,11 +847,10 @@ pub async fn start_network_services(
     let clipboard_monitor =
         std::sync::Arc::new(ClipboardMonitor::new(settings.clipboard_poll_interval_ms));
     clipboard_monitor
-        .start(app_handle.clone(), state.settings.clone(), clipboard_tx.clone())
+        .start(state.settings.clone(), clipboard_tx.clone())
         .await;
     #[cfg(target_os = "android")]
     android_bridge::start(
-        app_handle.clone(),
         clipboard_tx.clone(),
         clipboard_monitor.clone(),
         state.settings.clone(),
@@ -699,10 +865,9 @@ pub async fn start_network_services(
     }
 
     // Handle clipboard changes - broadcast to network
-    let app_handle_clipboard = app_handle.clone();
-    let network_cmd_tx_clipboard = network_cmd_tx.clone();
+        let network_cmd_tx_clipboard = network_cmd_tx.clone();
     tokio::spawn(async move {
-        let state = app_handle_clipboard.state::<AppState>();
+        let state = sync_core::state();
 
         while let Some(change) = clipboard_rx.recv().await {
             // Check if auto-sync is enabled before broadcasting
@@ -794,7 +959,7 @@ pub async fn start_network_services(
                         state.add_clipboard_entry(entry.clone()).await;
 
                         // Emit to frontend
-                        let _ = app_handle_clipboard.emit("clipboard-sent", entry);
+                        let _ = sync_core::emit("clipboard-sent", entry);
                     }
                 }
             }
@@ -802,10 +967,9 @@ pub async fn start_network_services(
     });
 
     // Handle network events
-    let app_handle_network = app_handle.clone();
-    let network_cmd_tx_events = network_cmd_tx.clone();
+        let network_cmd_tx_events = network_cmd_tx.clone();
     tokio::spawn(async move {
-        let state = app_handle_network.state::<AppState>();
+        let state = sync_core::state();
         // Clipboard monitor for echo prevention (set_last_hash after receiving)
         let clipboard_monitor = clipboard_monitor_network;
         // Network command sender for sync operations
@@ -816,7 +980,7 @@ pub async fn start_network_services(
                 NetworkEvent::StatusChanged(status) => {
                     let mut s = state.network_status.write().await;
                     *s = status.clone();
-                    let _ = app_handle_network.emit("network-status", status);
+                    let _ = sync_core::emit("network-status", status);
                 }
 
                 NetworkEvent::PeerDiscovered(peer) => {
@@ -866,14 +1030,14 @@ pub async fn start_network_services(
                         } else {
                             peers.push(peer.clone());
                         }
-                        let _ = app_handle_network.emit("peer-discovered", peer);
+                        let _ = sync_core::emit("peer-discovered", peer);
                     }
                 }
 
                 NetworkEvent::PeerLost(peer_id) => {
                     let mut peers = state.discovered_peers.write().await;
                     peers.retain(|p| p.peer_id != peer_id);
-                    let _ = app_handle_network.emit("peer-lost", peer_id);
+                    let _ = sync_core::emit("peer-lost", peer_id);
                 }
 
                 NetworkEvent::PeerNameUpdated {
@@ -911,7 +1075,7 @@ pub async fn start_network_services(
                     }
 
                     // Emit event for frontend to update
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "peer-name-updated",
                         serde_json::json!({
                             "peerId": peer_id,
@@ -925,7 +1089,7 @@ pub async fn start_network_services(
                 }
 
                 NetworkEvent::PeerConnected(peer) => {
-                    let _ = app_handle_network.emit("peer-connected", &peer);
+                    let _ = sync_core::emit("peer-connected", &peer);
 
                     // Note: We don't mark as Connected here - wait for PeerReady
                     // which indicates gossipsub subscription is complete
@@ -942,7 +1106,7 @@ pub async fn start_network_services(
                         ready.remove(peer_id);
                     }
 
-                    let _ = app_handle_network.emit("peer-disconnected", peer_id);
+                    let _ = sync_core::emit("peer-disconnected", peer_id);
 
                     debug!("Peer {} disconnected", peer_id);
                 }
@@ -1022,7 +1186,7 @@ pub async fn start_network_services(
                     // the app is backgrounded, so pairing requests cannot be received.
                     // Users must keep the app open on both devices during pairing.
 
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "pairing-request",
                         serde_json::json!({
                             "sessionId": session_id,
@@ -1046,7 +1210,7 @@ pub async fn start_network_services(
                         session.peer_public_key = Some(peer_public_key); // Store for ECDH
                         session.state = security::PairingState::AwaitingPinConfirmation;
                     }
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "pairing-pin",
                         serde_json::json!({
                             "sessionId": session_id,
@@ -1099,7 +1263,7 @@ pub async fn start_network_services(
                                     Ok(derived) => derived,
                                     Err(e) => {
                                         error!("Failed to derive shared secret: {}", e);
-                                        let _ = app_handle_network.emit(
+                                        let _ = sync_core::emit(
                                             "pairing-failed",
                                             serde_json::json!({
                                                 "sessionId": session_id,
@@ -1111,7 +1275,7 @@ pub async fn start_network_services(
                                 }
                             } else {
                                 error!("No private key available for ECDH derivation");
-                                let _ = app_handle_network.emit(
+                                let _ = sync_core::emit(
                                     "pairing-failed",
                                     serde_json::json!({
                                         "sessionId": session_id,
@@ -1122,7 +1286,7 @@ pub async fn start_network_services(
                             }
                         } else {
                             error!("No device identity for ECDH derivation");
-                            let _ = app_handle_network.emit(
+                            let _ = sync_core::emit(
                                 "pairing-failed",
                                 serde_json::json!({
                                     "sessionId": session_id,
@@ -1133,7 +1297,7 @@ pub async fn start_network_services(
                         }
                     } else {
                         error!("No peer public key for ECDH derivation");
-                        let _ = app_handle_network.emit(
+                        let _ = sync_core::emit(
                             "pairing-failed",
                             serde_json::json!({
                                 "sessionId": session_id,
@@ -1191,7 +1355,7 @@ pub async fn start_network_services(
                         discovered.retain(|p| p.peer_id != peer_id);
                     }
 
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "pairing-complete",
                         serde_json::json!({
                             "sessionId": session_id,
@@ -1207,7 +1371,7 @@ pub async fn start_network_services(
                     {
                         session.state = security::PairingState::Failed(error.clone());
                     }
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "pairing-failed",
                         serde_json::json!({
                             "sessionId": session_id,
@@ -1236,7 +1400,7 @@ pub async fn start_network_services(
                             session.state = security::PairingState::Failed(error.clone());
                         }
                         drop(sessions);
-                        let _ = app_handle_network.emit(
+                        let _ = sync_core::emit(
                             "pairing-failed",
                             serde_json::json!({
                                 "sessionId": session_id,
@@ -1276,7 +1440,6 @@ pub async fn start_network_services(
                                 decrypted_successfully = true;
                                 if let Some(name) = msg.file_name.as_deref() {
                                     save_received_file(
-                                        &app_handle_network,
                                         &state,
                                         name,
                                         msg.content_type.as_deref(),
@@ -1297,7 +1460,6 @@ pub async fn start_network_services(
                                 };
 
                                 apply_received_content(
-                                    &app_handle_network,
                                     &state,
                                     &clipboard_monitor,
                                     &content,
@@ -1306,8 +1468,7 @@ pub async fn start_network_services(
                                 .await;
 
                                 if content.is_clear() {
-                                    let _ = app_handle_network
-                                        .emit("clipboard-cleared", msg.origin_device_name.clone());
+                                    let _ = sync_core::emit("clipboard-cleared", msg.origin_device_name.clone());
                                 } else {
                                     // Add to history (always, even for duplicates - moved to front)
                                     state.remember_image(&content).await;
@@ -1319,7 +1480,7 @@ pub async fn start_network_services(
                                         false,
                                     );
                                     state.add_clipboard_entry(entry.clone()).await;
-                                    let _ = app_handle_network.emit("clipboard-received", entry);
+                                    let _ = sync_core::emit("clipboard-received", entry);
                                 }
                                 break;
                             }
@@ -1336,7 +1497,7 @@ pub async fn start_network_services(
                 }
 
                 NetworkEvent::ClipboardSent { id, peer_count } => {
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "clipboard-broadcast",
                         serde_json::json!({
                             "id": id,
@@ -1347,7 +1508,7 @@ pub async fn start_network_services(
 
                 NetworkEvent::ClipboardSendFailed { id, reason } => {
                     warn!("Clipboard {} was not delivered: {}", id, reason);
-                    let _ = app_handle_network.emit(
+                    let _ = sync_core::emit(
                         "clipboard-send-failed",
                         serde_json::json!({
                             "id": id,
@@ -1357,7 +1518,7 @@ pub async fn start_network_services(
                 }
 
                 NetworkEvent::Error(error) => {
-                    let _ = app_handle_network.emit("network-error", error);
+                    let _ = sync_core::emit("network-error", error);
                 }
 
                 // Sync Protocol Events - For offline message delivery
@@ -1543,7 +1704,6 @@ pub async fn start_network_services(
                                         debug!("Ignoring synced clear message");
                                     } else if !already_has {
                                         apply_received_content(
-                                            &app_handle_network,
                                             &state,
                                             &clipboard_monitor,
                                             &content,
@@ -1562,7 +1722,7 @@ pub async fn start_network_services(
                                         );
                                         state.add_clipboard_entry(entry.clone()).await;
                                         let _ =
-                                            app_handle_network.emit("clipboard-received", entry);
+                                            sync_core::emit("clipboard-received", entry);
 
                                         info!(
                                             "Synced clipboard from {} (hash: {})",

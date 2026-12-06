@@ -33,6 +33,11 @@ private const val SHARED_PREFS_NAME = "decentsecret_prefs"
 private const val PREF_ENCRYPTED_SECRET = "encrypted_secret"
 private const val PREF_IV = "encryption_iv"
 private const val GCM_TAG_LENGTH = 128
+// Device unlock key: the vault key kept so the app unlocks itself at launch.
+// Its Keystore key needs no user authentication; the phone's own lock protects it.
+private const val DEVICE_KEY_ALIAS = "com.decentpaste.device.unlock"
+private const val PREF_DEVICE_KEY = "device_key"
+private const val PREF_DEVICE_IV = "device_key_iv"
 
 @InvokeArg
 class StoreSecretArgs {
@@ -203,6 +208,85 @@ class DecentsecretPlugin(private val activity: Activity) : Plugin(activity) {
             Log.e(TAG, "Error deleting secret", e)
             invoke.reject("Failed to delete secret: ${e.message}")
         }
+    }
+
+    @Command
+    fun storeDeviceKey(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(StoreSecretArgs::class.java)
+            val bytes = args.secret?.map { it.toByte() }?.toByteArray() ?: run {
+                invoke.reject("NOT_AVAILABLE: No key provided")
+                return
+            }
+            val cipher = getCipher()
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateDeviceKey())
+            val encrypted = cipher.doFinal(bytes)
+            activity.getSharedPreferences(SHARED_PREFS_NAME, Activity.MODE_PRIVATE).edit()
+                .putString(PREF_DEVICE_KEY, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(PREF_DEVICE_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .commit()
+            invoke.resolve(JSObject())
+        } catch (e: Exception) {
+            Log.e(TAG, "Error storing device key", e)
+            invoke.reject("Failed to store device key: ${e.message}")
+        }
+    }
+
+    @Command
+    fun retrieveDeviceKey(invoke: Invoke) {
+        try {
+            val prefs = activity.getSharedPreferences(SHARED_PREFS_NAME, Activity.MODE_PRIVATE)
+            val encrypted = prefs.getString(PREF_DEVICE_KEY, null)
+            val iv = prefs.getString(PREF_DEVICE_IV, null)
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val key = keyStore.getKey(DEVICE_KEY_ALIAS, null) as? SecretKey
+            if (encrypted == null || iv == null || key == null) {
+                invoke.reject("NOT_FOUND: No device key stored")
+                return
+            }
+            val cipher = getCipher()
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH, Base64.decode(iv, Base64.NO_WRAP)))
+            val decrypted = cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP))
+            val secretArray = JSONArray()
+            decrypted.forEach { secretArray.put(it.toInt() and 0xFF) }
+            invoke.resolve(JSObject().apply { put("secret", secretArray) })
+        } catch (e: Exception) {
+            Log.e(TAG, "Error retrieving device key", e)
+            invoke.reject("NOT_FOUND: Device key unreadable: ${e.message}")
+        }
+    }
+
+    @Command
+    fun deleteDeviceKey(invoke: Invoke) {
+        try {
+            activity.getSharedPreferences(SHARED_PREFS_NAME, Activity.MODE_PRIVATE).edit()
+                .remove(PREF_DEVICE_KEY)
+                .remove(PREF_DEVICE_IV)
+                .commit()
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (keyStore.containsAlias(DEVICE_KEY_ALIAS)) keyStore.deleteEntry(DEVICE_KEY_ALIAS)
+            invoke.resolve(JSObject())
+        } catch (e: Exception) {
+            Log.e(TAG, "Error deleting device key", e)
+            invoke.reject("Failed to delete device key: ${e.message}")
+        }
+    }
+
+    private fun getOrCreateDeviceKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        (keyStore.getKey(DEVICE_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                DEVICE_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
     }
 
     private fun getOrCreateSecretKey(): SecretKey? {

@@ -15,6 +15,7 @@
 //!                    | {"t":"copyimage","data":"<base64>","force":true?} (force: shared by the user)
 //!                    | {"t":"file","name":"a.pdf","mime":"...","data":"<base64>"} (shared file or new screenshot)
 //!                    | {"t":"folders","list":["Pictures/Screenshots/", ...]} (photo folders)
+//!                    | {"t":"network"} (networks changed: rebuild the swarm and redial)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,7 +29,6 @@ use tracing::{debug, error, info, warn};
 use crate::clipboard::content::ImageData;
 use crate::clipboard::{ClipContent, ClipboardChange, ClipboardMonitor};
 use crate::storage::AppSettings;
-use tauri::AppHandle;
 
 pub const SOCKET_NAME: &str = "clipper.sock";
 
@@ -58,6 +58,8 @@ enum Message {
         data: String,
     },
     Folders { list: Vec<String> },
+    /// The phone's networks changed (Wi-Fi connected, switched or lost).
+    Network,
 }
 
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
@@ -180,7 +182,6 @@ fn send(msg: Message) -> bool {
 
 /// Start listening for the native service. Safe to call more than once.
 pub async fn start(
-    app: AppHandle,
     clipboard_tx: mpsc::Sender<ClipboardChange>,
     monitor: Arc<ClipboardMonitor>,
     settings: Arc<RwLock<AppSettings>>,
@@ -239,7 +240,7 @@ pub async fn start(
             loop {
                 tokio::select! {
                     line = lines.next_line() => match line {
-                        Ok(Some(line)) => handle_incoming(&app, &line, &clipboard_tx, &monitor).await,
+                        Ok(Some(line)) => handle_incoming(&line, &clipboard_tx, &monitor).await,
                         _ => break,
                     },
                     msg = out_rx.recv() => match msg {
@@ -264,13 +265,17 @@ pub async fn start(
 }
 
 async fn handle_incoming(
-    app: &AppHandle,
     line: &str,
     clipboard_tx: &mpsc::Sender<ClipboardChange>,
     monitor: &ClipboardMonitor,
 ) {
     let mut force = false;
     let content = match serde_json::from_str::<Message>(line) {
+        Ok(Message::Network) => {
+            info!("Android reports a network change");
+            tokio::spawn(crate::refresh_network());
+            return;
+        }
         Ok(Message::Folders { list }) => {
             debug!("Android reported {} photo folders", list.len());
             *MEDIA_FOLDERS.lock().unwrap() = list;
@@ -283,9 +288,8 @@ async fn handle_incoming(
             };
             info!("File from Android to send: {} ({} bytes)", name, bytes.len());
             // Sending encrypts per peer: keep it off the bridge loop.
-            let app = app.clone();
             tokio::spawn(async move {
-                if let Err(e) = crate::files::send_file(&app, &name, mime.as_deref(), bytes).await {
+                if let Err(e) = crate::files::send_file(&name, mime.as_deref(), bytes).await {
                     warn!("Could not send {}: {}", name, e);
                     send(Message::Notice { text: e });
                 }

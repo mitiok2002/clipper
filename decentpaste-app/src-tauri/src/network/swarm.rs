@@ -54,6 +54,9 @@ pub enum NetworkCommand {
         message: ClipboardMessage,
     },
     GetPeers,
+    /// The device's networks changed (e.g. Wi-Fi came up after boot): drop every connection,
+    /// rebuild the swarm so mDNS and listeners bind to the current interfaces, and rediscover.
+    RefreshNetwork,
     /// Force reconnection to all discovered peers (used after app resume from background).
     /// Also attempts to reconnect to paired peers using their last-known addresses
     /// as fallback when mDNS hasn't rediscovered them yet.
@@ -117,6 +120,7 @@ pub struct NetworkManager {
     ready_peers: HashMap<PeerId, Instant>,
     /// Current device name (updated when settings change)
     device_name: String,
+    local_key: libp2p::identity::Keypair,
     /// Track outbound pairing request IDs to correlate OutboundFailure events
     pending_pairing_requests: HashMap<OutboundRequestId, String>,
     /// Cache device names that arrive (via Identify or DeviceAnnounce) before mDNS creates the peer entry
@@ -133,20 +137,7 @@ impl NetworkManager {
         let local_peer_id = PeerId::from(local_key.public());
         info!("Local peer ID: {}", local_peer_id);
 
-        // Create swarm
-        let swarm = libp2p::SwarmBuilder::with_existing_identity(local_key.clone())
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default(),
-                noise::Config::new,
-                yamux::Config::default,
-            )?
-            .with_behaviour(|_key| {
-                DecentPasteBehaviour::new(local_peer_id, &local_key, &device_name)
-                    .expect("Failed to create behaviour")
-            })?
-            .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(60)))
-            .build();
+        let swarm = Self::build_swarm(&local_key, &device_name)?;
 
         Ok(Self {
             swarm,
@@ -157,9 +148,79 @@ impl NetworkManager {
             pending_responses: HashMap::new(),
             ready_peers: HashMap::new(),
             device_name,
+            local_key,
             pending_pairing_requests: HashMap::new(),
             pending_device_names: HashMap::new(),
         })
+    }
+
+    fn build_swarm(
+        local_key: &libp2p::identity::Keypair,
+        device_name: &str,
+    ) -> Result<Swarm<DecentPasteBehaviour>, Box<dyn std::error::Error + Send + Sync>> {
+        let local_peer_id = PeerId::from(local_key.public());
+        let swarm = libp2p::SwarmBuilder::with_existing_identity(local_key.clone())
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default(),
+                noise::Config::new,
+                yamux::Config::default,
+            )?
+            .with_behaviour(|_key| {
+                DecentPasteBehaviour::new(local_peer_id, local_key, device_name)
+                    .expect("Failed to create behaviour")
+            })?
+            .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(60)))
+            .build();
+        Ok(swarm)
+    }
+
+    /// Subscribe to the clipboard topic and listen on the fixed port.
+    fn start_listening(&mut self) -> Result<(), String> {
+        if let Err(e) = self.swarm.behaviour_mut().subscribe_clipboard() {
+            error!("Failed to subscribe to clipboard topic: {}", e);
+        }
+        // Use a fixed port (31773) so cached addresses remain valid across app restarts.
+        // This enables reliable reconnection when mDNS is slow or unavailable.
+        let listen_addr: Multiaddr = "/ip4/0.0.0.0/tcp/31773".parse().unwrap();
+        self.swarm
+            .listen_on(listen_addr)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn refresh_network(&mut self) {
+        info!("Network changed: rebuilding swarm");
+        let new_swarm = match Self::build_swarm(&self.local_key, &self.device_name) {
+            Ok(swarm) => swarm,
+            Err(e) => {
+                error!("Failed to rebuild swarm: {}", e);
+                return;
+            }
+        };
+        // Dropping the old swarm closes its connections and frees the port.
+        self.swarm = new_swarm;
+        for peer_id in self.ready_peers.drain().map(|(p, _)| p).collect::<Vec<_>>() {
+            let _ = self
+                .event_tx
+                .send(NetworkEvent::PeerNotReady {
+                    peer_id: peer_id.to_string(),
+                })
+                .await;
+        }
+        for peer_id in self.connected_peers.drain().map(|(p, _)| p).collect::<Vec<_>>() {
+            let _ = self
+                .event_tx
+                .send(NetworkEvent::PeerDisconnected(peer_id.to_string()))
+                .await;
+        }
+        self.pending_responses.clear();
+        self.pending_pairing_requests.clear();
+        self.pending_device_names.clear();
+        // Keep discovered_peers: their addresses are still the best guess for redialing.
+        if let Err(e) = self.start_listening() {
+            error!("Failed to listen after network change: {}", e);
+        }
     }
 
     pub fn local_peer_id(&self) -> String {
@@ -167,22 +228,11 @@ impl NetworkManager {
     }
 
     pub async fn run(&mut self) {
-        // Subscribe to clipboard topic
-        if let Err(e) = self.swarm.behaviour_mut().subscribe_clipboard() {
-            error!("Failed to subscribe to clipboard topic: {}", e);
-        }
-
-        // Start listening on all interfaces
-        // Use a fixed port (31773) so cached addresses remain valid across app restarts.
-        // This enables reliable reconnection when mDNS is slow or unavailable.
-        let listen_addr: Multiaddr = "/ip4/0.0.0.0/tcp/31773".parse().unwrap();
-        if let Err(e) = self.swarm.listen_on(listen_addr) {
+        if let Err(e) = self.start_listening() {
             error!("Failed to start listening: {}", e);
             let _ = self
                 .event_tx
-                .send(NetworkEvent::StatusChanged(NetworkStatus::Error(
-                    e.to_string(),
-                )))
+                .send(NetworkEvent::StatusChanged(NetworkStatus::Error(e)))
                 .await;
             return;
         }
@@ -750,6 +800,20 @@ impl NetworkManager {
                 }
             }
 
+            SwarmEvent::Behaviour(super::behaviour::DecentPasteBehaviourEvent::Ping(
+                libp2p::ping::Event {
+                    peer,
+                    connection,
+                    result,
+                },
+            )) => match result {
+                Ok(_) | Err(libp2p::ping::Failure::Unsupported) => {}
+                Err(e) => {
+                    warn!("Ping to {} failed ({}), closing connection", peer, e);
+                    self.swarm.close_connection(connection);
+                }
+            },
+
             SwarmEvent::ConnectionEstablished { peer_id, .. } => {
                 debug!("Connection established with {}", peer_id);
 
@@ -780,8 +844,18 @@ impl NetworkManager {
                 // This ensures the peer has subscribed to the topic before we try to announce
             }
 
-            SwarmEvent::ConnectionClosed { peer_id, .. } => {
-                debug!("Connection closed with {}", peer_id);
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established,
+                ..
+            } => {
+                debug!(
+                    "Connection closed with {} ({} still open)",
+                    peer_id, num_established
+                );
+                if num_established > 0 {
+                    return;
+                }
 
                 // Remove peer from gossipsub explicit peers
                 self.swarm
@@ -993,7 +1067,7 @@ impl NetworkManager {
             NetworkCommand::ReconnectPeers {
                 paired_peer_addresses,
             } => {
-                info!("Reconnecting to peers (app resumed from background)");
+                info!("Reconnecting to peers");
 
                 // Re-populate ready_peers for already-connected peers.
                 // This is needed because ready_peers is cleared on app pause, but
@@ -1095,6 +1169,8 @@ impl NetworkManager {
 
             // Handled in `run()`, which returns before dispatching here.
             NetworkCommand::Shutdown => {}
+
+            NetworkCommand::RefreshNetwork => self.refresh_network().await,
 
             NetworkCommand::StartListening | NetworkCommand::StopListening => {
                 // Already handled during initialization

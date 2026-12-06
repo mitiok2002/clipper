@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use futures::prelude::*;
 use libp2p::{
-    gossipsub, identify, mdns,
+    gossipsub, identify, mdns, ping,
     request_response::{self, Codec, ProtocolSupport},
     swarm::NetworkBehaviour,
     StreamProtocol,
@@ -107,6 +107,8 @@ pub struct DecentPasteBehaviour {
     pub gossipsub: gossipsub::Behaviour,
     pub request_response: request_response::Behaviour<DecentPasteCodec>,
     pub identify: identify::Behaviour,
+    /// Detects dead connections (peer left Wi-Fi or slept) so they are closed and redialed.
+    pub ping: ping::Behaviour,
 }
 
 impl DecentPasteBehaviour {
@@ -172,11 +174,18 @@ impl DecentPasteBehaviour {
             ),
         );
 
+        let ping = ping::Behaviour::new(
+            ping::Config::new()
+                .with_interval(Duration::from_secs(15))
+                .with_timeout(Duration::from_secs(10)),
+        );
+
         Ok(Self {
             mdns,
             gossipsub,
             request_response,
             identify,
+            ping,
         })
     }
 

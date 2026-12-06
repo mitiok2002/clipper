@@ -577,6 +577,20 @@ class App {
 
         store.set('onboardingDeviceName', deviceName);
 
+        // No PIN: the key goes to the system keychain / Android Keystore and the
+        // device's own lock protects it. A PIN is only the fallback when that fails.
+        step1ContinueBtn.disabled = true;
+        try {
+          await commands.setupVaultWithDeviceKey(deviceName);
+          store.set('vaultAuthMethod', 'device');
+          store.set('onboardingStep', null);
+          store.set('onboardingDeviceName', '');
+          return;
+        } catch (error) {
+          console.error('Setup without PIN failed, falling back to a PIN:', error);
+          step1ContinueBtn.disabled = false;
+        }
+
         // Determine next step based on platform and secure storage availability
         const secretStorageStatus = store.get('secretStorageStatus');
         if (isDesktop()) {
@@ -750,6 +764,20 @@ class App {
         } catch (error) {
           store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
           (target as HTMLSelectElement).value = String(oldSettings.auto_lock_minutes);
+        }
+        return;
+      }
+
+      if (target.id === 'remember-unlock-toggle') {
+        const checked = (target as HTMLInputElement).checked;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, remember_unlock: checked };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          (target as HTMLInputElement).checked = oldSettings.remember_unlock;
         }
         return;
       }
@@ -1117,6 +1145,7 @@ class App {
 
       store.set('deviceInfo', deviceInfo);
       store.set('settings', settings);
+      store.set('vaultAuthMethod', await commands.getVaultAuthMethod().catch(() => null));
       store.set('pairedPeers', pairedPeers);
       store.set('discoveredPeers', discoveredPeers);
       store.set('clipboardHistory', clipboardHistory);
@@ -1377,9 +1406,13 @@ class App {
               </div>
             </button>
             <!-- Lock Button with teal icon container styling -->
-            <button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="Lock vault">
+            ${
+              store.get('vaultAuthMethod') === 'device'
+                ? ''
+                : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="Lock window">
               ${icon('lock', 16)}
-            </button>
+            </button>`
+            }
           </div>
         </header>
 
@@ -1637,10 +1670,13 @@ class App {
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Security</h2>
           </div>
           <div class="card overflow-hidden">
-            <div class="flex items-center justify-between p-4">
+            ${
+              store.get('vaultAuthMethod') === 'device'
+                ? ''
+                : `<div class="flex items-center justify-between p-4">
               <div>
-                <span class="text-sm text-white/70 block">Auto-lock</span>
-                <span class="text-xs text-white/40">Lock vault after inactivity</span>
+                <span class="text-sm text-white/70 block">Lock window</span>
+                <span class="text-xs text-white/40">Ask for the PIN after inactivity. Sync keeps running</span>
               </div>
               <select id="auto-lock-select" class="select">
                 <option value="0" ${settings.auto_lock_minutes === 0 ? 'selected' : ''}>Never</option>
@@ -1652,6 +1688,20 @@ class App {
               </select>
             </div>
             <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">Unlock at startup</span>
+                <span class="text-xs text-white/40">Start syncing without the PIN. The key is kept in the ${isAndroid() ? 'Android Keystore' : 'system keychain'}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="remember-unlock-toggle"
+                ${settings.remember_unlock ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>`
+            }
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
                 <span class="text-sm text-white/70 block">Skip passwords</span>
@@ -1748,7 +1798,9 @@ class App {
             <div class="p-4">
               <span class="text-sm text-white/70 block">Folder for received files</span>
               <span class="text-xs text-white/40 block mb-2">${
-                isDesktop() ? 'A folder path. Empty means the Desktop' : 'A folder inside Downloads. Empty means "Clipper"'
+                isDesktop()
+                  ? 'A folder path. Empty means the Desktop'
+                  : 'A folder inside Downloads. Empty means "Clipper"'
               }</span>
               <input
                 id="received-files-input"
@@ -1853,15 +1905,20 @@ class App {
     const secretStorageStatus = store.get('secretStorageStatus');
 
     // Determine if we should use secure storage unlock
-    const useSecureStorage = authMethod === 'secure_storage';
-    const methodLabel = this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+    const useSecureStorage = authMethod === 'secure_storage' || authMethod === 'device';
+    const methodLabel =
+      authMethod === 'device' ? 'device key' : this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
 
     // Render the appropriate unlock content based on auth method
     const unlockContent = useSecureStorage
       ? `
           <!-- Secure Storage Unlock -->
           <div class="w-full max-w-xs mb-6 text-center">
-            <p class="text-sm text-white/60 mb-4">Tap to unlock with ${escapeHtml(methodLabel)}</p>
+            <p class="text-sm text-white/60 mb-4">${
+              authMethod === 'device'
+                ? 'Could not unlock automatically: the key in secure storage was not available.'
+                : `Tap to unlock with ${escapeHtml(methodLabel)}`
+            }</p>
             <p id="lock-error" class="text-red-400 text-xs text-center hidden"></p>
           </div>
 
@@ -2780,7 +2837,7 @@ class App {
       this.autoLockTimer = setTimeout(async () => {
         try {
           await commands.lockVault();
-          store.addToast('Vault locked due to inactivity', 'info');
+          store.addToast('Window locked. Sync keeps running', 'info');
         } catch (error) {
           console.error('Failed to auto-lock vault:', error);
         }

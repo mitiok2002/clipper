@@ -44,6 +44,10 @@ pub enum AuthMethod {
     #[cfg(desktop)]
     #[serde(rename = "secure_storage_with_pin")]
     SecureStorageWithPin,
+    /// No PIN: a random key kept in the OS keychain (desktop) or the Android
+    /// Keystore without user authentication. The device's own lock protects it,
+    /// and the app unlocks itself at launch.
+    Device,
 }
 
 impl std::fmt::Display for VaultStatus {
@@ -63,6 +67,7 @@ impl std::fmt::Display for AuthMethod {
             Self::Pin => write!(f, "pin"),
             #[cfg(desktop)]
             Self::SecureStorageWithPin => write!(f, "secure_storage_with_pin"),
+            Self::Device => write!(f, "device"),
         }
     }
 }

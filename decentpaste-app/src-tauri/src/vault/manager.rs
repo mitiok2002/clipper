@@ -587,6 +587,49 @@ impl VaultManager {
         Ok(())
     }
 
+    /// Create a new vault with a random key, for the PIN-less `Device` method.
+    /// The caller keeps the key with `device_key::store_new`.
+    pub fn create_with_random_key(&mut self) -> Result<()> {
+        if get_vault_path()?.exists() {
+            return Err(DecentPasteError::Storage(
+                "Vault already exists. Use destroy() first to reset.".into(),
+            ));
+        }
+        let mut key_bytes = zeroize::Zeroizing::new([0u8; 32]);
+        rand::rng().fill_bytes(&mut key_bytes[..]);
+        let key = VaultKey::from_slice(&key_bytes[..]);
+        let data = VaultData::default();
+        write_vault(&data, &key)?;
+        self.key = Some(key);
+        self.data = data;
+        info!("Vault created with a random device key");
+        Ok(())
+    }
+
+    /// Open the vault with a raw 32-byte vault key (the device unlock key kept
+    /// in the OS keychain / Android Keystore).
+    pub fn open_with_key(&mut self, key_bytes: &[u8]) -> Result<()> {
+        if key_bytes.len() != 32 {
+            return Err(DecentPasteError::Encryption(format!(
+                "Invalid key length: expected 32, got {}",
+                key_bytes.len()
+            )));
+        }
+        let key = VaultKey::from_slice(key_bytes);
+        let data = read_vault(&key)?;
+        self.key = Some(key);
+        self.data = data;
+        info!("Vault opened with device key");
+        Ok(())
+    }
+
+    /// The vault key, for keeping it as the device unlock key.
+    pub fn key_bytes(&self) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        self.key
+            .as_ref()
+            .map(|k| zeroize::Zeroizing::new(k.as_bytes().to_vec()))
+    }
+
     /// Check if the vault is currently open (unlocked).
     pub fn is_open(&self) -> bool {
         self.key.is_some()

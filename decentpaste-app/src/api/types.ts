@@ -55,7 +55,7 @@ export interface PairingSession {
 
 // Vault types
 export type VaultStatus = 'NotSetup' | 'Locked' | 'Unlocked';
-export type AuthMethod = 'pin' | 'secure_storage' | 'secure_storage_with_pin';
+export type AuthMethod = 'pin' | 'secure_storage' | 'secure_storage_with_pin' | 'device';
 
 // Secure storage types (from tauri-plugin-decentsecret)
 export type SecretStorageMethod =
@@ -88,6 +88,8 @@ export interface AppSettings {
   hide_clipboard_content: boolean;
   /** Auto-lock timeout in minutes. 0 means never auto-lock */
   auto_lock_minutes: number;
+  remember_unlock: boolean;
+  autostart_initialized: boolean;
   /** Send a copy only after it stays on the clipboard this long (ms) */
   clipboard_settle_ms: number;
   /** Skip content other apps mark as concealed or transient (passwords) */

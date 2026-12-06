@@ -19,6 +19,10 @@ const SERVICE_NAME: &str = "com.decentpaste.vault";
 /// Account name (username) for the keyring entry.
 const ACCOUNT_NAME: &str = "vault-key";
 
+/// Account for the device unlock key: the vault key kept so the app can unlock
+/// itself at launch, protected by the user's login like other keychain items.
+const DEVICE_KEY_ACCOUNT: &str = "device-unlock-key";
+
 /// Initialize the desktop plugin.
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -51,6 +55,17 @@ impl<R: Runtime> Decentsecret<R> {
             }
         };
         let method = Self::get_platform_method();
+        // Reading the item to check availability makes macOS ask for the login
+        // keychain password whenever the binary changed (every dev build). The
+        // macOS and Windows stores are always present, so only Linux, where the
+        // Secret Service may be missing, needs the probe.
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = entry;
+            debug!("Keyring available, method: {:?}", method);
+            return Ok(SecretStorageStatus::available(method));
+        }
+        #[cfg(target_os = "linux")]
         match entry.get_password() {
             Ok(_) => {
                 debug!("Keyring available (entry exists), method: {:?}", method);
@@ -194,6 +209,29 @@ impl<R: Runtime> Decentsecret<R> {
                 error!("Failed to delete secret from keyring: {:?}", e);
                 Err(Self::map_keyring_error(e))
             }
+        }
+    }
+
+    /// Keep the vault key for unlocking at launch without a PIN.
+    pub fn store_device_key(&self, key: Vec<u8>) -> crate::Result<()> {
+        Entry::new(SERVICE_NAME, DEVICE_KEY_ACCOUNT)
+            .and_then(|e| e.set_password(&base64_encode(&key)))
+            .map_err(Self::map_keyring_error)
+    }
+
+    /// The kept vault key, or `SecretNotFound`.
+    pub fn retrieve_device_key(&self) -> crate::Result<Vec<u8>> {
+        let encoded = Entry::new(SERVICE_NAME, DEVICE_KEY_ACCOUNT)
+            .and_then(|e| e.get_password())
+            .map_err(Self::map_keyring_error)?;
+        base64_decode(&encoded).map_err(Error::Internal)
+    }
+
+    /// Forget the kept vault key. Succeeds if there is none.
+    pub fn delete_device_key(&self) -> crate::Result<()> {
+        match Entry::new(SERVICE_NAME, DEVICE_KEY_ACCOUNT).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(Self::map_keyring_error(e)),
         }
     }
 

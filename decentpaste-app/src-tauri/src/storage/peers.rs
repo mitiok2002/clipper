@@ -40,13 +40,17 @@ pub fn init_data_dir(app: &AppHandle) -> Result<()> {
     let data_dir = app.path().app_data_dir().map_err(|e| {
         DecentPasteError::Storage(format!("Could not determine data directory: {}", e))
     })?;
+    init_data_dir_at(data_dir)
+}
 
+/// Sets the data directory. A second call (the window opening after the
+/// background core started) keeps the first one.
+pub fn init_data_dir_at(data_dir: PathBuf) -> Result<()> {
+    if DATA_DIR.get().is_some() {
+        return Ok(());
+    }
     std::fs::create_dir_all(&data_dir)?;
-
-    DATA_DIR
-        .set(data_dir)
-        .map_err(|_| DecentPasteError::Storage("Data directory already initialized".into()))?;
-
+    let _ = DATA_DIR.set(data_dir);
     Ok(())
 }
 

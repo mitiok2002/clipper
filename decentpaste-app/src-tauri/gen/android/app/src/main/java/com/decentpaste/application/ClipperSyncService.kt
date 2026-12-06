@@ -11,7 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.ContentValues
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.LocalSocket
+import android.net.Network
 import android.net.LocalSocketAddress
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -128,6 +131,10 @@ class ClipperSyncService : Service() {
     private var screenshotsFolder = ""
     private var watcher: ScreenshotWatcher? = null
     private var askedForMedia = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** Addresses of the current default network; the core is told when they change. */
+    @Volatile private var networkKey: String? = null
+    private val notifyNetworkChange = Runnable { sendJson(JSONObject().put("t", "network")) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -147,7 +154,56 @@ class ClipperSyncService : Service() {
         }
 
         running = true
+        startRustCore()
         Thread(::bridgeLoop, "clipper-bridge").start()
+        watchNetworks()
+    }
+
+    /**
+     * The core binds mDNS and its listener to the interfaces present when it starts, and
+     * after a reboot it can start before Wi-Fi is up. Tell it whenever the default network's
+     * addresses change, so it rebuilds networking and redials paired devices.
+     */
+    private fun watchNetworks() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                onNetworkState(networkKeyOf(lp))
+            }
+
+            override fun onLost(network: Network) {
+                onNetworkState(null)
+            }
+        }
+        // The callback first reports the current network: start from it so that is no change.
+        networkKey = cm.activeNetwork?.let { cm.getLinkProperties(it) }?.let(::networkKeyOf)
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not watch network changes", e)
+        }
+    }
+
+    private fun networkKeyOf(lp: LinkProperties): String =
+        lp.interfaceName + ":" + lp.linkAddresses.map { it.address.hostAddress }.sorted()
+
+    private fun onNetworkState(key: String?) {
+        if (key == networkKey) return
+        networkKey = key
+        Log.i(TAG, "Default network changed: $key")
+        // Changes come in bursts (link up, then addresses): report once it settles.
+        mainHandler.removeCallbacks(notifyNetworkChange)
+        mainHandler.postDelayed(notifyNetworkChange, 2000)
+    }
+
+    /**
+     * Starts the Rust core without the app UI (after a reboot, an update, or when
+     * Android restarted the process). Does nothing if it is already running.
+     */
+    private fun startRustCore() {
+        Thread({ ClipperCore.start(applicationContext) }, "clipper-core-start").start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -155,12 +211,18 @@ class ClipperSyncService : Service() {
             setEnabled(this, false)
             stopSelf()
         }
-        // The Rust core only runs after the app UI has been opened and unlocked,
-        // so a restart without it would be useless.
-        return START_NOT_STICKY
+        // The service starts the Rust core itself, so a restart by Android is useful.
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(notifyNetworkChange)
+        networkCallback?.let {
+            try {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
+            } catch (_: Exception) {}
+        }
+        networkCallback = null
         watcher?.stop()
         watcher = null
         running = false

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, warn};
@@ -214,7 +213,6 @@ impl ClipboardMonitor {
 
     pub async fn start(
         &self,
-        app_handle: AppHandle,
         settings: Arc<RwLock<AppSettings>>,
         tx: mpsc::Sender<ClipboardChange>,
     ) {
@@ -249,7 +247,7 @@ impl ClipboardMonitor {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     let filter = FilterSettings::from_settings(&*settings.read().await);
-                    let snapshot = read_snapshot(&app_handle);
+                    let snapshot = read_snapshot();
                     let mut last = last_hash.write().await;
                     let action =
                         debouncer.decide(snapshot, last.as_deref(), &filter, Instant::now());
@@ -286,7 +284,7 @@ impl ClipboardMonitor {
 
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 {
-                    let _ = (&app_handle, &settings, &last_hash, &tx, &mut debouncer);
+                    let _ = (&settings, &last_hash, &tx, &mut debouncer);
                 }
 
                 tokio::time::sleep(poll_interval).await;
@@ -317,7 +315,7 @@ impl ClipboardMonitor {
 }
 
 #[cfg(target_os = "macos")]
-fn read_snapshot(_app_handle: &AppHandle) -> Snapshot {
+fn read_snapshot() -> Snapshot {
     crate::clipboard::macos::read_snapshot()
 }
 
@@ -325,8 +323,11 @@ fn read_snapshot(_app_handle: &AppHandle) -> Snapshot {
     not(target_os = "macos"),
     not(any(target_os = "android", target_os = "ios"))
 ))]
-fn read_snapshot(app_handle: &AppHandle) -> Snapshot {
-    match app_handle.clipboard().read_text() {
+fn read_snapshot() -> Snapshot {
+    let Some(app) = crate::sync_core::app() else {
+        return Snapshot::Other;
+    };
+    match app.clipboard().read_text() {
         Ok(text) if !text.is_empty() => Snapshot::Content {
             content: ClipContent::Text(text),
             source_app: None,
@@ -336,9 +337,9 @@ fn read_snapshot(app_handle: &AppHandle) -> Snapshot {
 }
 
 /// Puts received content on this device's clipboard.
-pub fn set_clipboard(app_handle: &AppHandle, content: &ClipContent) -> Result<(), String> {
+pub fn set_clipboard(content: &ClipContent) -> Result<(), String> {
     match content {
-        ClipContent::Text(t) => set_clipboard_content(app_handle, t),
+        ClipContent::Text(t) => set_clipboard_content(t),
         #[cfg(target_os = "macos")]
         ClipContent::Image(img) => crate::clipboard::macos::write_image(img),
         #[cfg(not(target_os = "macos"))]
@@ -346,15 +347,20 @@ pub fn set_clipboard(app_handle: &AppHandle, content: &ClipContent) -> Result<()
     }
 }
 
-pub fn set_clipboard_content(app_handle: &AppHandle, content: &str) -> Result<(), String> {
-    app_handle
+/// The window's clipboard plugin; on Android the sync service writes instead.
+fn app() -> Result<&'static tauri::AppHandle, String> {
+    crate::sync_core::app().ok_or_else(|| "The app window is not running".to_string())
+}
+
+pub fn set_clipboard_content(content: &str) -> Result<(), String> {
+    app()?
         .clipboard()
         .write_text(content)
         .map_err(|e| e.to_string())
 }
 
-pub fn clear_clipboard_content(app_handle: &AppHandle) -> Result<(), String> {
-    app_handle.clipboard().clear().map_err(|e| e.to_string())
+pub fn clear_clipboard_content() -> Result<(), String> {
+    app()?.clipboard().clear().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
