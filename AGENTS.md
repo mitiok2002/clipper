@@ -4,28 +4,28 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 
 ## Repo Shape
 
-- Main app: `decentpaste-app/` is a Tauri v2 app with vanilla TypeScript/Tailwind frontend and Rust backend.
-- Rust workspace root `Cargo.toml` only includes `decentpaste-app/src-tauri`; local plugins are path dependencies, not workspace members.
+- Main app: `clipper-app/` is a Tauri v2 app with vanilla TypeScript/Tailwind frontend and Rust backend.
+- Rust workspace root `Cargo.toml` only includes `clipper-app/src-tauri`; local plugins are path dependencies, not workspace members.
 - Website: `website/` is a separate static site package with its own `yarn.lock`, build script, and `.prettierrc`.
-- Generated Tauri platform projects live under `decentpaste-app/src-tauri/gen/`; prefer editing Tauri/plugin source or config and regenerating.
+- Generated Tauri platform projects live under `clipper-app/src-tauri/gen/`; prefer editing Tauri/plugin source or config and regenerating.
 
 ## Commands
 
-- App setup/dev: `cd decentpaste-app && yarn install && yarn tauri dev`.
-- App frontend check/build: `cd decentpaste-app && yarn build` (`tsc && vite build`).
-- App Rust check: `cd decentpaste-app/src-tauri && cargo check`.
-- App Rust tests: `cd decentpaste-app/src-tauri && cargo test`; focused test: `cargo test <name>`.
-- App Rust lints: `cd decentpaste-app/src-tauri && cargo clippy`.
-- App formatting: `cd decentpaste-app && yarn format:fix`.
-- Mobile dev/build: `cd decentpaste-app && yarn tauri android dev|build` or `yarn tauri ios dev|build`.
-- Plugin JS bindings after `guest-js/` changes: `cd decentpaste-app/tauri-plugin-decentshare && yarn build`; same for `tauri-plugin-decentsecret`.
+- App setup/dev: `cd clipper-app && yarn install && yarn tauri dev`.
+- App frontend check/build: `cd clipper-app && yarn build` (`tsc && vite build`).
+- App Rust check: `cd clipper-app/src-tauri && cargo check`.
+- App Rust tests: `cd clipper-app/src-tauri && cargo test`; focused test: `cargo test <name>`.
+- App Rust lints: `cd clipper-app/src-tauri && cargo clippy`.
+- App formatting: `cd clipper-app && yarn format:fix`.
+- Mobile dev/build: `cd clipper-app && yarn tauri android dev|build` or `yarn tauri ios dev|build`.
+- Plugin JS bindings after `guest-js/` changes: `cd clipper-app/tauri-plugin-clipper-share && yarn build`; same for `tauri-plugin-clipper-secret`.
 - Website: `cd website && yarn install && yarn build`; dev server: `yarn dev` on port 3000; format: `yarn format:fix`.
 - No JS test script exists. Rust unit tests exist in backend modules; pairing/mobile/network behavior still needs manual multi-device testing.
 
 ## Entrypoints
 
-- Frontend boot: `decentpaste-app/src/main.ts` initializes platform detection, app UI, share-intent handling, visibility changes, update checks.
-- UI: `decentpaste-app/src/app.ts` is a single delegated-event-rendered `App` class; state lives in `src/state/store.ts`.
+- Frontend boot: `clipper-app/src/main.ts` initializes platform detection, app UI, share-intent handling, visibility changes, update checks.
+- UI: `clipper-app/src/app.ts` is a single delegated-event-rendered `App` class; state lives in `src/state/store.ts`.
 - IPC wrappers: `src/api/commands.ts` mirrors Rust commands; `src/api/events.ts` mirrors Rust-emitted event names.
 - Backend boot: `src-tauri/src/lib.rs` registers Tauri plugins/commands, lifecycle handlers, network task, clipboard monitor, and event routing.
 - Backend IPC: `src-tauri/src/commands.rs`; shared mutable state and vault flush helpers: `src-tauri/src/state.rs`.
@@ -51,15 +51,15 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 ## Platform Gotchas
 
 - Desktop close hides to tray instead of quitting; desktop also has auto-start, updater, single-instance, and `CommandOrControl+Shift+D` focus shortcut wiring.
-- Mobile outgoing clipboard uses the system share sheet via `tauri-plugin-decentshare`; clipboard auto-monitoring is desktop-oriented.
+- Mobile outgoing clipboard uses the system share sheet via `tauri-plugin-clipper-share`; clipboard auto-monitoring is desktop-oriented.
 - Mobile backgrounding drops connections. Visibility changes call `set_app_visibility`, flush vault data, reconnect peers, and process pending clipboard/share content on resume.
 - If shared content arrives while the vault is locked, frontend stores it as `pendingShare` and sends after unlock.
-- After `yarn tauri ios init`, rerun `cd decentpaste-app && ./tauri-plugin-decentshare/scripts/setup-ios-share-extension.sh`; it requires `xcodegen` and rewrites generated Apple project files.
+- After `yarn tauri ios init`, rerun `cd clipper-app && ./tauri-plugin-clipper-share/scripts/setup-ios-share-extension.sh`; it requires `xcodegen` and rewrites generated Apple project files.
 - iOS share extension testing needs a physical device; Simulator is not reliable for share extension behavior.
 
 ## Releases And Versions
 
-- Keep version values synchronized across `decentpaste-app/package.json`, `decentpaste-app/src-tauri/Cargo.toml`, `decentpaste-app/src-tauri/tauri.conf.json`, and `website/downloads.json`.
+- Keep version values synchronized across `clipper-app/package.json`, `clipper-app/src-tauri/Cargo.toml`, `clipper-app/src-tauri/tauri.conf.json`, and `website/downloads.json`.
 - CI release builds run from pushed tags `v*` using `.github/workflows/release.yml`; website deploys on `main`/`dev` changes under `website/**`.
 - For iOS App Store/TestFlight archives, do not use `yarn tauri ios dev`; use `yarn tauri ios build`/Xcode archive or `yarn tauri ios build --export-method app-store-connect`.
 - Repo-local Claude-format checklists in `.claude/skills/` contain useful release gotchas (`bump-version`, `android-release`, `ios-release`, `github-release`, iOS icon/screenshot helpers). Read them for release work, but adapt commands for OpenCode.

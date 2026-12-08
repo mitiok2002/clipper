@@ -75,13 +75,13 @@ jobs:
           rm certificate.p12
 
       - name: Build plugin JS bindings
-        working-directory: decentpaste-app/tauri-plugin-decentshare
+        working-directory: clipper-app/tauri-plugin-clipper-share
         run: |
           yarn install
           yarn build
 
       - name: Install frontend dependencies
-        working-directory: decentpaste-app
+        working-directory: clipper-app
         run: yarn install
 
       - name: Build and Release
@@ -97,7 +97,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          projectPath: decentpaste-app
+          projectPath: clipper-app
           tagName: v__VERSION__
           releaseName: 'DecentPaste v__VERSION__'
           releaseBody: 'See the assets to download and install this version.'

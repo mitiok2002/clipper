@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "decentpaste-app/src-tauri",
-    "decentpaste-app/tauri-plugin-decentsecret",
-    "decentpaste-app/tauri-plugin-decentshare",
+    "clipper-app/src-tauri",
+    "clipper-app/tauri-plugin-clipper-secret",
+    "clipper-app/tauri-plugin-clipper-share",
 ]
 
 # All dependency versions live here. Member crates reference them with
@@ -11,15 +11,14 @@ members = [
 [workspace.dependencies]
 
 # Internal plugins
-tauri-plugin-decentshare = { path = "decentpaste-app/tauri-plugin-decentshare" }
-tauri-plugin-decentsecret = { path = "decentpaste-app/tauri-plugin-decentsecret" }
+tauri-plugin-clipper-share = { path = "clipper-app/tauri-plugin-clipper-share" }
+tauri-plugin-clipper-secret = { path = "clipper-app/tauri-plugin-clipper-secret" }
 
 # Tauri
 tauri = "2.11"
 tauri-build = { version = "2", features = [] }
 tauri-plugin = { version = "2.6", features = ["build"] }
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-os = "2"
