@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { FileOfferPayload } from './events';
 import type {
   AppSettings,
   AuthMethod,
@@ -138,6 +139,14 @@ export async function copyHistoryEntry(id: string): Promise<void> {
 /** Sends files from disk (dropped on the window) to paired devices; returns how many were sent. */
 export async function sendFiles(paths: string[]): Promise<number> {
   return invoke('send_files', { paths });
+}
+
+export async function getFileOffers(): Promise<FileOfferPayload[]> {
+  return invoke('get_file_offers');
+}
+
+export async function respondFileOffer(id: string, accept: boolean): Promise<boolean> {
+  return invoke('respond_file_offer', { id, accept });
 }
 
 /** Photo folders on this phone, for choosing the screenshot folder (empty on desktop). */

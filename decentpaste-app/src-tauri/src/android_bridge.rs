@@ -16,6 +16,9 @@
 //!                    | {"t":"file","name":"a.pdf","mime":"...","data":"<base64>"} (shared file or new screenshot)
 //!                    | {"t":"folders","list":["Pictures/Screenshots/", ...]} (photo folders)
 //!                    | {"t":"network"} (networks changed: rebuild the swarm and redial)
+//!                    | {"t":"sendpath","path":"<cache file>","name":"a.mp4","mime":"..."} (large shared file)
+//!                    | {"t":"offerreply","id":"...","accept":true}
+//!   Rust -> service (also): {"t":"offer","id":"...","name":"a.mp4","size":123,"from":"MacBook"}
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -60,6 +63,19 @@ enum Message {
     Folders { list: Vec<String> },
     /// The phone's networks changed (Wi-Fi connected, switched or lost).
     Network,
+    /// A file the service copied into the app cache: send it, then delete it.
+    #[serde(rename = "sendpath")]
+    SendPath {
+        path: String,
+        name: String,
+        #[serde(default)]
+        mime: Option<String>,
+    },
+    /// Ask the user whether to accept a large incoming file.
+    Offer { id: String, name: String, size: u64, from: String },
+    /// The user's answer to an Offer.
+    #[serde(rename = "offerreply")]
+    OfferReply { id: String, accept: bool },
 }
 
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
@@ -94,11 +110,28 @@ pub fn save_file(name: &str, mime: &str, folder: &str, bytes: &[u8]) -> bool {
         error!("Android bridge: cannot stage received file: {}", e);
         return false;
     }
-    send(Message::SaveFile {
-        path: path.to_string_lossy().into_owned(),
+    save_staged(&path, name, mime, folder)
+}
+
+/// Hands a finished file in the app cache to the service, which moves it into
+/// Downloads/<folder> and deletes the cache copy.
+pub fn save_staged(path: &std::path::Path, name: &str, mime: &str, folder: &str) -> bool {
+    is_connected()
+        && send(Message::SaveFile {
+            path: path.to_string_lossy().into_owned(),
+            name: name.to_string(),
+            mime: mime.to_string(),
+            folder: folder.to_string(),
+        })
+}
+
+/// Shows a notification asking whether to accept a large incoming file.
+pub fn ask_offer(id: &str, name: &str, size: u64, from: &str) -> bool {
+    send(Message::Offer {
+        id: id.to_string(),
         name: name.to_string(),
-        mime: mime.to_string(),
-        folder: folder.to_string(),
+        size,
+        from: from.to_string(),
     })
 }
 
@@ -271,6 +304,26 @@ async fn handle_incoming(
 ) {
     let mut force = false;
     let content = match serde_json::from_str::<Message>(line) {
+        Ok(Message::SendPath { path, name, mime }) => {
+            let path = std::path::PathBuf::from(path);
+            let cache = crate::storage::get_data_dir().map(|d| d.join("cache")).ok();
+            if !cache.is_some_and(|c| path.starts_with(c)) {
+                warn!("Ignoring file outside the app cache: {:?}", path);
+                return;
+            }
+            info!("Shared file from Android to send: {}", name);
+            tokio::spawn(async move {
+                if let Err(e) = crate::transfer::send_path(path, Some(name.clone()), mime, true).await {
+                    warn!("Could not send {}: {}", name, e);
+                    send(Message::Notice { text: e });
+                }
+            });
+            return;
+        }
+        Ok(Message::OfferReply { id, accept }) => {
+            crate::transfer::respond_offer(&id, accept);
+            return;
+        }
         Ok(Message::Network) => {
             info!("Android reports a network change");
             tokio::spawn(crate::refresh_network());

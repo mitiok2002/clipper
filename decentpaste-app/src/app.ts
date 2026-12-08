@@ -1,5 +1,5 @@
 import { store, type Toast, type View } from './state/store';
-import { eventManager } from './api/events';
+import { eventManager, type FileOfferPayload } from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -976,6 +976,12 @@ class App {
     eventManager.on('clipboardSent', (entry) => {
       store.addClipboardEntry(entry);
     });
+
+    eventManager.on('fileOffer', (offer) => showFileOffer(offer));
+    commands
+      .getFileOffers()
+      .then((offers) => offers.forEach(showFileOffer))
+      .catch(() => {});
 
     eventManager.on('fileReceived', (payload) => {
       store.addToast(`Saved ${payload.name ?? 'file'} from ${payload.from}`, 'success', 4000);
@@ -2864,4 +2870,39 @@ class App {
 export async function initApp(rootElement: HTMLElement): Promise<void> {
   const app = new App(rootElement);
   await app.init();
+}
+
+/** A banner asking whether to accept a large incoming file (outside the render cycle). */
+function showFileOffer(offer: FileOfferPayload): void {
+  const elementId = `file-offer-${offer.id}`;
+  if (document.getElementById(elementId)) return;
+  const mb = (offer.size / (1024 * 1024)).toFixed(offer.size >= 10 * 1024 * 1024 * 1024 ? 0 : 1);
+  const banner = document.createElement('div');
+  banner.id = elementId;
+  banner.className =
+    'fixed left-4 right-4 top-4 z-[100] rounded-xl border border-white/10 bg-neutral-900/95 p-4 shadow-2xl backdrop-blur';
+  const text = document.createElement('p');
+  text.className = 'text-sm text-white/80 mb-3';
+  text.textContent = `${offer.from_device} wants to send ${offer.name} (${mb} MB). Accept?`;
+  const buttons = document.createElement('div');
+  buttons.className = 'flex gap-2 justify-end';
+  const button = (label: string, accept: boolean, primary: boolean) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.className = primary
+      ? 'px-4 py-2 rounded-lg bg-teal-500 text-black text-sm font-medium'
+      : 'px-4 py-2 rounded-lg bg-white/10 text-white/80 text-sm';
+    b.onclick = async () => {
+      banner.remove();
+      try {
+        await commands.respondFileOffer(offer.id, accept);
+      } catch (e) {
+        store.addToast(getErrorMessage(e), 'error');
+      }
+    };
+    return b;
+  };
+  buttons.append(button('Decline', false, false), button('Accept', true, true));
+  banner.append(text, buttons);
+  document.body.appendChild(banner);
 }

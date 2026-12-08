@@ -15,8 +15,7 @@
     <string name="share_unreadable">Не удалось прочитать картинку</string>
     <string name="share_file_label">Файлом на Mac</string>
     <string name="share_file_nothing">Нечего отправлять: поделитесь файлом</string>
-    <string name="share_files_partly">Отправлено %1$d, пропущено %2$d (больше 16 МБ или не читается)</string>
-    <string name="share_file_too_large">Не отправлено: файлы больше 16 МБ пока не поддерживаются</string>
+    <string name="share_files_partly">Отправлено %1$d, пропущено %2$d (не читается)</string>
     <string name="file_saved">%1$s сохранён в %2$s</string>
     <string name="file_save_failed">Не удалось сохранить %1$s</string>
     <plurals name="share_files_sent">
@@ -25,4 +24,10 @@
         <item quantity="many">Отправлено %d файлов</item>
         <item quantity="other">Отправлено %d файлов</item>
     </plurals>
+    <string name="share_file_unreadable">Не отправлено: не удалось прочитать файл</string>
+    <string name="offer_title">Принять большой файл?</string>
+    <string name="offer_text">%1$s (%2$s) от %3$s</string>
+    <string name="offer_accept">Принять</string>
+    <string name="offer_decline">Отклонить</string>
+    <string name="files_channel">Входящие файлы</string>
 </resources>

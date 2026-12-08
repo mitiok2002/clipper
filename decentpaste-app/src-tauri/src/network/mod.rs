@@ -1,5 +1,6 @@
 pub mod behaviour;
 pub mod events;
+pub mod file_protocol;
 pub mod protocol;
 pub mod swarm;
 

@@ -1,8 +1,8 @@
 //! Sending files to paired devices and saving the ones they send: shared files,
 //! files dropped on the desktop window, new phone screenshots.
 //!
-//! A file travels as a `ClipboardMessage` with `file_name` set, encrypted per peer
-//! like clipboard content, but it is saved to disk instead of put on the clipboard.
+//! Files travel over the direct chunked protocol in `transfer`. Older versions sent
+//! them as a `ClipboardMessage` with `file_name` set; those are still received.
 
 #![cfg_attr(mobile, allow(dead_code))]
 
@@ -10,83 +10,11 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
-use tracing::{info, warn};
 
-use crate::network::{ClipboardMessage, NetworkCommand};
-
-/// Largest file sent in one message. Gossipsub carries up to 24 MB, and the
-/// encrypted bytes are base64-encoded on the wire (+33%).
-pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
-
-/// Encrypts the file for each paired device and broadcasts it. Returns how many
-/// devices it was sent to. Files are not buffered for offline devices.
-pub async fn send_file(
-    name: &str,
-    mime: Option<&str>,
-    bytes: Vec<u8>,
-) -> Result<usize, String> {
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(format!(
-            "{} is too large to send ({} MB, the limit is {} MB)",
-            name,
-            bytes.len() / (1024 * 1024),
-            MAX_FILE_BYTES / (1024 * 1024)
-        ));
-    }
-    let state = crate::sync_core::state();
-    let identity = state
-        .device_identity
-        .read()
-        .await
-        .clone()
-        .ok_or("Not ready yet: unlock the app first")?;
-    let tx = state
-        .network_command_tx
-        .read()
-        .await
-        .clone()
-        .ok_or("Network is not running")?;
-    let peers = state.paired_peers.read().await.clone();
-    if peers.is_empty() {
-        return Err("No paired devices".into());
-    }
-
-    let name = sanitize_name(name);
-    let mime = mime
-        .filter(|m| !m.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| guess_mime(&name).to_string());
-    let hash = crate::security::hash_bytes(&bytes);
-    let mut sent = 0;
-    for peer in &peers {
-        let encrypted = match crate::security::encrypt_content(&bytes, &peer.shared_secret) {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("Failed to encrypt {} for {}: {}", name, peer.device_name, e);
-                continue;
-            }
-        };
-        let message = ClipboardMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            content_hash: hash.clone(),
-            encrypted_content: encrypted,
-            timestamp: Utc::now(),
-            origin_device_id: identity.device_id.clone(),
-            origin_device_name: identity.device_name.clone(),
-            content_type: Some(mime.clone()),
-            file_name: Some(name.clone()),
-        };
-        if tx.send(NetworkCommand::BroadcastClipboard { message }).await.is_ok() {
-            sent += 1;
-        }
-    }
-    info!("File {} ({} bytes) sent to {} device(s)", name, bytes.len(), sent);
-    crate::sync_core::emit(
-        "file-sent",
-        serde_json::json!({ "name": name, "devices": sent }),
-    );
-    Ok(sent)
+/// Sends a file given as bytes to every paired device (see `transfer`).
+#[cfg_attr(desktop, allow(dead_code))]
+pub async fn send_file(name: &str, mime: Option<&str>, bytes: Vec<u8>) -> Result<usize, String> {
+    crate::transfer::send_bytes(name, mime, bytes).await
 }
 
 /// MIME type from the file extension, for receivers that care (Android Downloads).
@@ -170,6 +98,38 @@ pub fn save_unique(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> 
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many files with this name"))
 }
 
+/// Moves a finished file into `dir` under `name` without overwriting anything
+/// ("name.jpg", then "name (1).jpg", ...).
+pub fn move_unique(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = sanitize_name(name);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{}", ext)),
+        _ => (name.clone(), String::new()),
+    };
+    for n in 0..1000 {
+        let candidate = if n == 0 {
+            dir.join(&name)
+        } else {
+            dir.join(format!("{} ({}){}", stem, n, ext))
+        };
+        // A hard link never replaces an existing file; fall back to rename where
+        // links are not supported (some external drives).
+        match std::fs::hard_link(from, &candidate) {
+            Ok(()) => {
+                std::fs::remove_file(from)?;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) if !candidate.exists() => {
+                std::fs::rename(from, &candidate)?;
+                return Ok(candidate);
+            }
+            Err(_) => continue,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many files with this name"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +152,20 @@ mod tests {
         assert_eq!(a.file_name().unwrap(), "Screenshot.jpg");
         assert_eq!(b.file_name().unwrap(), "Screenshot (1).jpg");
         assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finished_files_do_not_overwrite() {
+        let dir = std::env::temp_dir().join(format!("clipper-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save_unique(&dir, "a.txt", b"old").unwrap();
+        let part = dir.join(".x.clipper-part");
+        std::fs::write(&part, b"new").unwrap();
+        let moved = move_unique(&part, &dir, "a.txt").unwrap();
+        assert_eq!(moved.file_name().unwrap(), "a (1).txt");
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"old");
+        assert!(!part.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

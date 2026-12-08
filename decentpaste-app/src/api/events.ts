@@ -27,6 +27,13 @@ export interface FileReceivedPayload {
 }
 
 /** Payload for settings changed from system tray */
+export interface FileOfferPayload {
+  id: string;
+  name: string;
+  size: number;
+  from_device: string;
+}
+
 export interface SettingsChangedPayload {
   auto_sync_enabled?: boolean;
 }
@@ -52,6 +59,7 @@ interface EventListeners {
   vaultStatus: EventHandler<VaultStatus>[];
   settingsChanged: EventHandler<SettingsChangedPayload>[];
   fileReceived: EventHandler<FileReceivedPayload>[];
+  fileOffer: EventHandler<FileOfferPayload>[];
 }
 
 class EventManager {
@@ -74,6 +82,7 @@ class EventManager {
     vaultStatus: [],
     settingsChanged: [],
     fileReceived: [],
+    fileOffer: [],
   };
 
   private unlistenFns: UnlistenFn[] = [];
@@ -133,6 +142,9 @@ class EventManager {
       }),
       listen<FileReceivedPayload>('file-received', (e) => {
         this.listeners.fileReceived.forEach((fn) => fn(e.payload));
+      }),
+      listen<FileOfferPayload>('file-offer', (e) => {
+        this.listeners.fileOffer.forEach((fn) => fn(e.payload));
       }),
     ]);
   }

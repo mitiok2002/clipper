@@ -1540,25 +1540,10 @@ pub async fn send_files(paths: Vec<String>) -> Result<usize> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".into());
-        let read = match std::fs::metadata(&path) {
+        let result = match std::fs::metadata(&path) {
             Ok(m) if m.is_dir() => Err(format!("{} is a folder; send files instead", name)),
-            Ok(m) if m.len() as usize > crate::files::MAX_FILE_BYTES => Err(format!(
-                "{} is too large to send (limit {} MB)",
-                name,
-                crate::files::MAX_FILE_BYTES / (1024 * 1024)
-            )),
-            Ok(_) => {
-                let p = path.clone();
-                tokio::task::spawn_blocking(move || std::fs::read(p))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| format!("Cannot read {}: {}", name, e)))
-            }
+            Ok(_) => crate::transfer::send_path(path, None, None, false).await,
             Err(e) => Err(format!("Cannot read {}: {}", name, e)),
-        };
-        let result = match read {
-            Ok(bytes) => crate::files::send_file(&name, None, bytes).await,
-            Err(e) => Err(e),
         };
         match result {
             Ok(_) => sent += 1,
@@ -1572,4 +1557,16 @@ pub async fn send_files(paths: Vec<String>) -> Result<usize> {
         (0, Some(e)) => Err(DecentPasteError::Network(e)),
         _ => Ok(sent),
     }
+}
+
+/// Large incoming files waiting for the user's answer.
+#[tauri::command]
+pub async fn get_file_offers() -> Result<Vec<crate::transfer::PendingOffer>> {
+    Ok(crate::transfer::pending_offers())
+}
+
+/// Accept or decline a large incoming file.
+#[tauri::command]
+pub async fn respond_file_offer(id: String, accept: bool) -> Result<bool> {
+    Ok(crate::transfer::respond_offer(&id, accept))
 }

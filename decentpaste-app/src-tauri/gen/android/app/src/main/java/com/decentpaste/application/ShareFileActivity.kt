@@ -8,7 +8,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
 /**
  * Share target for any file: sends it to paired computers, where it is saved
@@ -18,8 +19,6 @@ class ShareFileActivity : Activity() {
 
     companion object {
         private const val TAG = "ClipperShareFile"
-        /** Matches MAX_FILE_BYTES in the Rust core. */
-        private const val MAX_FILE_BYTES = 16 * 1024 * 1024
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,21 +41,25 @@ class ShareFileActivity : Activity() {
         // Read while this activity still holds the read grant for the URIs.
         Thread {
             var sent = 0
-            var tooLarge = 0
+            var failed = 0
             for (uri in uris) {
                 val name = displayName(uri)
-                val bytes = readLimited(uri)
+                val copy = copyToCache(uri)
                 when {
-                    bytes == null -> tooLarge++
-                    ClipperSyncService.submitFile(name, contentResolver.getType(uri), bytes) -> sent++
+                    copy == null -> failed++
+                    ClipperSyncService.submitPath(copy.absolutePath, name, contentResolver.getType(uri)) -> sent++
+                    else -> {
+                        copy.delete()
+                        failed++
+                    }
                 }
             }
-            Log.i(TAG, "Shared ${uris.size} file(s): $sent sent, $tooLarge too large or unreadable")
+            Log.i(TAG, "Shared ${uris.size} file(s): $sent sent, $failed unreadable")
             runOnUiThread {
                 val text = when {
-                    sent > 0 && tooLarge == 0 -> resources.getQuantityString(R.plurals.share_files_sent, sent, sent)
-                    sent > 0 -> getString(R.string.share_files_partly, sent, tooLarge)
-                    else -> getString(R.string.share_file_too_large)
+                    sent > 0 && failed == 0 -> resources.getQuantityString(R.plurals.share_files_sent, sent, sent)
+                    sent > 0 -> getString(R.string.share_files_partly, sent, failed)
+                    else -> getString(R.string.share_file_unreadable)
                 }
                 Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
                 finishQuietly()
@@ -105,26 +108,22 @@ class ShareFileActivity : Activity() {
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file"
     }
 
-    /** The file's bytes, or null if unreadable or over the limit. */
-    private fun readLimited(uri: Uri): ByteArray? = try {
-        contentResolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            var tooLarge = false
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                if (out.size() > MAX_FILE_BYTES) {
-                    tooLarge = true
-                    break
-                }
-            }
-            if (tooLarge) null else out.toByteArray()
+    /**
+     * Copies the shared file into the app cache, where the core can read it after this
+     * activity (and its read grant) is gone. Null if it cannot be read.
+     */
+    private fun copyToCache(uri: Uri): File? {
+        val dir = File(cacheDir, "outgoing").apply { mkdirs() }
+        val file = File(dir, UUID.randomUUID().toString())
+        return try {
+            val input = contentResolver.openInputStream(uri) ?: return null
+            input.use { inp -> file.outputStream().use { out -> inp.copyTo(out, 256 * 1024) } }
+            file
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read $uri", e)
+            file.delete()
+            null
         }
-    } catch (e: Exception) {
-        Log.w(TAG, "Could not read $uri", e)
-        null
     }
 
     private fun finishQuietly() {

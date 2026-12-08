@@ -107,6 +107,8 @@ pub struct DecentPasteBehaviour {
     pub gossipsub: gossipsub::Behaviour,
     pub request_response: request_response::Behaviour<DecentPasteCodec>,
     pub identify: identify::Behaviour,
+    /// Direct, chunked file transfers between paired devices.
+    pub file: request_response::Behaviour<super::file_protocol::FileCodec>,
     /// Detects dead connections (peer left Wi-Fi or slept) so they are closed and redialed.
     pub ping: ping::Behaviour,
 }
@@ -180,8 +182,19 @@ impl DecentPasteBehaviour {
                 .with_timeout(Duration::from_secs(10)),
         );
 
+        let file = request_response::Behaviour::new(
+            [(
+                StreamProtocol::new(super::file_protocol::FILE_PROTOCOL),
+                ProtocolSupport::Full,
+            )],
+            request_response::Config::default()
+                .with_request_timeout(Duration::from_secs(60))
+                .with_max_concurrent_streams(64),
+        );
+
         Ok(Self {
             mdns,
+            file,
             gossipsub,
             request_response,
             identify,

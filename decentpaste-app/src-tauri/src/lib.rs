@@ -9,6 +9,7 @@ mod security;
 mod state;
 mod storage;
 mod sync_core;
+mod transfer;
 #[cfg(target_os = "android")]
 mod headless;
 mod tray;
@@ -179,6 +180,8 @@ pub fn run() {
             commands::setup_vault_with_secure_storage_and_pin,
             commands::unlock_vault,
             commands::setup_vault_with_device_key,
+            commands::get_file_offers,
+            commands::respond_file_offer,
             commands::lock_vault,
             commands::reset_vault,
             commands::flush_vault,

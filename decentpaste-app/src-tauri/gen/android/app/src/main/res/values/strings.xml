@@ -17,12 +17,17 @@
     <string name="share_unreadable">Could not read this image</string>
     <string name="share_file_label">Send as file to Mac</string>
     <string name="share_file_nothing">Nothing to send: share a file</string>
-    <string name="share_files_partly">Sent %1$d, skipped %2$d (over 16 MB or unreadable)</string>
-    <string name="share_file_too_large">Not sent: files over 16 MB are not supported yet</string>
+    <string name="share_files_partly">Sent %1$d, skipped %2$d (unreadable)</string>
     <string name="file_saved">Saved %1$s to %2$s</string>
     <string name="file_save_failed">Could not save %1$s</string>
     <plurals name="share_files_sent">
         <item quantity="one">Sent %d file to paired devices</item>
         <item quantity="other">Sent %d files to paired devices</item>
     </plurals>
+    <string name="share_file_unreadable">Not sent: could not read the file</string>
+    <string name="offer_title">Accept a large file?</string>
+    <string name="offer_text">%1$s (%2$s) from %3$s</string>
+    <string name="offer_accept">Accept</string>
+    <string name="offer_decline">Decline</string>
+    <string name="files_channel">Incoming files</string>
 </resources>

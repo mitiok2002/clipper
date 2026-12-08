@@ -84,3 +84,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+
+# Optimize dev builds too: unoptimized AES-GCM, SHA-256, Noise and yamux move files
+# at a few MB/s. Generic libp2p code is compiled inside our crate (the swarm is generic
+# over our behaviour), so the app crate needs some optimization as well.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

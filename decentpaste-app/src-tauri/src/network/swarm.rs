@@ -6,15 +6,18 @@ use libp2p::{
     swarm::SwarmEvent,
     tcp, yamux, Multiaddr, PeerId, Swarm,
 };
+use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, warn};
 
 use super::behaviour::{
     DecentPasteBehaviour, PairingRequest as ReqPairingRequest,
     PairingResponse as ReqPairingResponse,
 };
+use super::file_protocol::{FileRequest, FileResponse};
 use super::events::{ConnectedPeer, DiscoveredPeer, NetworkEvent, NetworkStatus};
 use super::protocol::{ClipboardMessage, DeviceAnnounceMessage, PairingMessage, ProtocolMessage};
 
@@ -54,6 +57,12 @@ pub enum NetworkCommand {
         message: ClipboardMessage,
     },
     GetPeers,
+    /// Send one file-transfer request directly to a peer and report its answer.
+    SendFileRequest {
+        peer_id: String,
+        request: FileRequest,
+        reply: oneshot::Sender<Result<FileResponse, String>>,
+    },
     /// The device's networks changed (e.g. Wi-Fi came up after boot): drop every connection,
     /// rebuild the swarm so mDNS and listeners bind to the current interfaces, and rediscover.
     RefreshNetwork,
@@ -121,6 +130,11 @@ pub struct NetworkManager {
     /// Current device name (updated when settings change)
     device_name: String,
     local_key: libp2p::identity::Keypair,
+    /// Outbound file requests waiting for their answer.
+    pending_file_requests: HashMap<OutboundRequestId, oneshot::Sender<Result<FileResponse, String>>>,
+    /// Inbound file requests being handled (disk I/O runs outside the swarm loop).
+    inbound_file_replies:
+        FuturesUnordered<BoxFuture<'static, (ResponseChannel<FileResponse>, FileResponse)>>,
     /// Track outbound pairing request IDs to correlate OutboundFailure events
     pending_pairing_requests: HashMap<OutboundRequestId, String>,
     /// Cache device names that arrive (via Identify or DeviceAnnounce) before mDNS creates the peer entry
@@ -149,6 +163,8 @@ impl NetworkManager {
             ready_peers: HashMap::new(),
             device_name,
             local_key,
+            pending_file_requests: HashMap::new(),
+            inbound_file_replies: FuturesUnordered::new(),
             pending_pairing_requests: HashMap::new(),
             pending_device_names: HashMap::new(),
         })
@@ -215,6 +231,8 @@ impl NetworkManager {
                 .await;
         }
         self.pending_responses.clear();
+        self.pending_file_requests.clear();
+        self.inbound_file_replies.clear();
         self.pending_pairing_requests.clear();
         self.pending_device_names.clear();
         // Keep discovered_peers: their addresses are still the best guess for redialing.
@@ -247,6 +265,12 @@ impl NetworkManager {
                 // Handle swarm events
                 event = self.swarm.select_next_some() => {
                     self.handle_swarm_event(event).await;
+                }
+
+                Some((channel, response)) = self.inbound_file_replies.next(), if !self.inbound_file_replies.is_empty() => {
+                    if self.swarm.behaviour_mut().file.send_response(channel, response).is_err() {
+                        debug!("File reply not sent: the connection closed");
+                    }
                 }
 
                 // Handle commands
@@ -800,6 +824,45 @@ impl NetworkManager {
                 }
             }
 
+            SwarmEvent::Behaviour(super::behaviour::DecentPasteBehaviourEvent::File(event)) => {
+                match event {
+                    request_response::Event::Message { peer, message, .. } => match message {
+                        request_response::Message::Request {
+                            request, channel, ..
+                        } => {
+                            let peer_id = peer.to_string();
+                            self.inbound_file_replies.push(Box::pin(async move {
+                                let response = crate::transfer::handle_inbound(peer_id, request).await;
+                                (channel, response)
+                            }));
+                        }
+                        request_response::Message::Response {
+                            request_id,
+                            response,
+                        } => {
+                            if let Some(reply) = self.pending_file_requests.remove(&request_id) {
+                                let _ = reply.send(Ok(response));
+                            }
+                        }
+                    },
+                    request_response::Event::OutboundFailure {
+                        peer,
+                        request_id,
+                        error,
+                        ..
+                    } => {
+                        debug!("File request to {} failed: {}", peer, error);
+                        if let Some(reply) = self.pending_file_requests.remove(&request_id) {
+                            let _ = reply.send(Err(error.to_string()));
+                        }
+                    }
+                    request_response::Event::InboundFailure { peer, error, .. } => {
+                        debug!("Inbound file request from {} failed: {}", peer, error);
+                    }
+                    request_response::Event::ResponseSent { .. } => {}
+                }
+            }
+
             SwarmEvent::Behaviour(super::behaviour::DecentPasteBehaviourEvent::Ping(
                 libp2p::ping::Event {
                     peer,
@@ -1171,6 +1234,20 @@ impl NetworkManager {
             NetworkCommand::Shutdown => {}
 
             NetworkCommand::RefreshNetwork => self.refresh_network().await,
+
+            NetworkCommand::SendFileRequest {
+                peer_id,
+                request,
+                reply,
+            } => match peer_id.parse::<PeerId>() {
+                Ok(peer) => {
+                    let request_id = self.swarm.behaviour_mut().file.send_request(&peer, request);
+                    self.pending_file_requests.insert(request_id, reply);
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!("Bad peer id: {}", e)));
+                }
+            },
 
             NetworkCommand::StartListening | NetworkCommand::StopListening => {
                 // Already handled during initialization

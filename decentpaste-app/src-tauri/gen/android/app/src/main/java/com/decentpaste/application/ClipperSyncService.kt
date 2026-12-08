@@ -52,8 +52,13 @@ class ClipperSyncService : Service() {
         private const val TAG = "ClipperSync"
         private const val CHANNEL_ID = "clipper_sync"
         private const val NOTIFICATION_ID = 1001
+        private const val OFFER_NOTIFICATION_ID = 1002
         private const val SOCKET_NAME = "clipper.sock"
         const val ACTION_STOP = "com.decentpaste.application.STOP_SYNC"
+        private const val ACTION_OFFER_REPLY = "com.decentpaste.application.OFFER_REPLY"
+        private const val EXTRA_OFFER_ID = "offer_id"
+        private const val EXTRA_ACCEPT = "accept"
+        private const val FILES_CHANNEL_ID = "clipper_files"
         private const val PREFS = "clipper"
         private const val PREF_ENABLED = "background_sync"
 
@@ -106,6 +111,19 @@ class ClipperSyncService : Service() {
             val service = instance ?: return false
             if (service.output == null) return false
             service.sendFile(name, mime, bytes)
+            return true
+        }
+
+        /**
+         * A shared file already copied into the app cache: the core sends it in chunks
+         * (any size) and deletes the copy afterwards.
+         */
+        fun submitPath(path: String, name: String, mime: String?): Boolean {
+            val service = instance ?: return false
+            if (service.output == null) return false
+            val json = JSONObject().put("t", "sendpath").put("path", path).put("name", name)
+            if (!mime.isNullOrBlank()) json.put("mime", mime)
+            service.sendJson(json)
             return true
         }
 
@@ -211,6 +229,16 @@ class ClipperSyncService : Service() {
             setEnabled(this, false)
             stopSelf()
         }
+        if (intent?.action == ACTION_OFFER_REPLY) {
+            val id = intent.getStringExtra(EXTRA_OFFER_ID)
+            if (id != null) {
+                sendJson(
+                    JSONObject().put("t", "offerreply").put("id", id)
+                        .put("accept", intent.getBooleanExtra(EXTRA_ACCEPT, false)),
+                )
+                getSystemService(NotificationManager::class.java).cancel(id, OFFER_NOTIFICATION_ID)
+            }
+        }
         // The service starts the Rust core itself, so a restart by Android is useful.
         return START_STICKY
     }
@@ -280,6 +308,12 @@ class ClipperSyncService : Service() {
                 val text = msg.optString("text")
                 mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
             }
+            "offer" -> showOffer(
+                msg.optString("id"),
+                msg.optString("name"),
+                msg.optLong("size"),
+                msg.optString("from"),
+            )
             "savefile" -> {
                 val staged = File(msg.optString("path"))
                 val name = msg.optString("name").ifBlank { "file" }
@@ -431,8 +465,39 @@ class ClipperSyncService : Service() {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    /** Asks whether to accept a large incoming file (Accept / Decline). */
+    private fun showOffer(id: String, name: String, size: Long, from: String) {
+        if (id.isEmpty()) return
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        fun reply(accept: Boolean) = PendingIntent.getService(
+            this,
+            (id + accept).hashCode(),
+            Intent(this, ClipperSyncService::class.java).setAction(ACTION_OFFER_REPLY)
+                .putExtra(EXTRA_OFFER_ID, id).putExtra(EXTRA_ACCEPT, accept),
+            flags,
+        )
+        val sizeText = android.text.format.Formatter.formatShortFileSize(this, size)
+        val notification = NotificationCompat.Builder(this, FILES_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.offer_title))
+            .setContentText(getString(R.string.offer_text, name, sizeText, from))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(false)
+            .addAction(0, getString(R.string.offer_accept), reply(true))
+            .addAction(0, getString(R.string.offer_decline), reply(false))
+            .build()
+        try {
+            getSystemService(NotificationManager::class.java).notify(id, OFFER_NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cannot show the file offer: notifications are off", e)
+        }
+    }
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(FILES_CHANNEL_ID, getString(R.string.files_channel), NotificationManager.IMPORTANCE_HIGH),
+        )
         val channel = NotificationChannel(CHANNEL_ID, "Clipboard sync", NotificationManager.IMPORTANCE_LOW).apply {
             description = "Keeps clipboard sync running in the background"
             setShowBadge(false)
