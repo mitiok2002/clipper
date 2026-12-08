@@ -74,6 +74,13 @@
             android:theme="@style/Theme.Clipper.Invisible" />
 
         <activity
+            android:name=".FolderPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Clipper.Invisible" />
+
+        <activity
             android:name=".ShareImageActivity"
             android:exported="true"
             android:label="@string/share_image_label"

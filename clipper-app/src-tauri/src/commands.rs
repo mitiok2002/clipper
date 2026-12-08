@@ -1573,3 +1573,56 @@ pub async fn get_file_offers() -> Result<Vec<crate::transfer::PendingOffer>> {
 pub async fn respond_file_offer(id: String, accept: bool) -> Result<bool> {
     Ok(crate::transfer::respond_offer(&id, accept))
 }
+
+/// Opens the native folder picker for received files and returns the chosen path (desktop)
+/// or persisted SAF tree URI (Android), or `None` if cancelled / unsupported.
+#[tauri::command]
+pub async fn pick_received_files_dir(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> std::result::Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let initial = {
+            let s = state.settings.read().await;
+            crate::files::resolve_dir(&s.received_files_dir, || None)
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            use objc2::MainThreadMarker;
+            use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+            use objc2_foundation::{NSString, NSURL};
+
+            let result = MainThreadMarker::new().and_then(|mtm| {
+                let panel = NSOpenPanel::openPanel(mtm);
+                panel.setCanChooseDirectories(true);
+                panel.setCanChooseFiles(false);
+                panel.setCanCreateDirectories(true);
+                panel.setAllowsMultipleSelection(false);
+                if let Some(dir) = initial.as_ref().filter(|d| d.exists()) {
+                    let path = NSString::from_str(&dir.to_string_lossy());
+                    let url = NSURL::fileURLWithPath(&path);
+                    panel.setDirectoryURL(Some(&url));
+                }
+                if panel.runModal() == NSModalResponseOK {
+                    panel.URL().and_then(|u| u.path()).map(|p| p.to_string())
+                } else {
+                    None
+                }
+            });
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, state);
+        crate::android_bridge::pick_folder().await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "android")))]
+    {
+        let _ = (app, state);
+        Ok(None)
+    }
+}

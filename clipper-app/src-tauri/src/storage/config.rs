@@ -5,6 +5,19 @@ use super::peers::get_data_dir;
 use crate::clipboard::compress::ImageCompression;
 use crate::error::Result;
 
+/// Where newly captured Android screenshots should be delivered on paired devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotTarget {
+    /// Send new screenshots straight to paired devices' clipboard.
+    #[default]
+    Clipboard,
+    /// Save new screenshots as files in the paired devices' received-files folder.
+    File,
+    /// Send to clipboard and also save as a file.
+    Both,
+}
+
 /// Application settings stored in settings.json.
 ///
 /// Note: This struct uses `#[serde(default)]` for backward compatibility.
@@ -49,6 +62,8 @@ pub struct AppSettings {
     pub send_new_screenshots: bool,
     /// Android: the MediaStore folder (relative path) watched for new screenshots.
     pub screenshots_folder: String,
+    /// Android: where to deliver newly captured screenshots on paired devices.
+    pub screenshot_target: ScreenshotTarget,
     /// Save files that paired devices send (shared files, screenshots).
     pub accept_files: bool,
     /// Where received files are saved. Desktop: a folder path, empty means the
@@ -80,6 +95,7 @@ impl Default for AppSettings {
             image_compression: ImageCompression::default(),
             send_new_screenshots: false,
             screenshots_folder: "Pictures/Screenshots/".to_string(),
+            screenshot_target: ScreenshotTarget::Clipboard,
             accept_files: true,
             received_files_dir: String::new(),
             ignored_apps: default_ignored_apps(),
@@ -155,5 +171,31 @@ mod tests {
         let json = r#"{"language":"ru"}"#;
         let settings: AppSettings = serde_json::from_str(json).expect("deserialize settings with language");
         assert_eq!(settings.language, "ru");
+    }
+
+    #[test]
+    fn default_screenshot_target_is_clipboard() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.screenshot_target, ScreenshotTarget::Clipboard);
+    }
+
+    #[test]
+    fn deserialize_without_screenshot_target_defaults_to_clipboard() {
+        let json = r#"{"device_name":"TestDevice","send_new_screenshots":true}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize old settings");
+        assert_eq!(settings.screenshot_target, ScreenshotTarget::Clipboard);
+    }
+
+    #[test]
+    fn deserialize_explicit_screenshot_targets() {
+        let clipboard: AppSettings =
+            serde_json::from_str(r#"{"screenshot_target":"clipboard"}"#).expect("deserialize clipboard");
+        assert_eq!(clipboard.screenshot_target, ScreenshotTarget::Clipboard);
+
+        let file: AppSettings = serde_json::from_str(r#"{"screenshot_target":"file"}"#).expect("deserialize file");
+        assert_eq!(file.screenshot_target, ScreenshotTarget::File);
+
+        let both: AppSettings = serde_json::from_str(r#"{"screenshot_target":"both"}"#).expect("deserialize both");
+        assert_eq!(both.screenshot_target, ScreenshotTarget::Both);
     }
 }

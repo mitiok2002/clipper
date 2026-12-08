@@ -23,6 +23,7 @@ import type {
   DiscoveredPeer,
   ImageCompression,
   PairedPeer,
+  ScreenshotTarget,
   SecretStorageMethod,
 } from './api/types';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
@@ -336,6 +337,24 @@ class App {
         try {
           await commands.updateSettings(settings);
           store.set('settings', settings);
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+        }
+        return;
+      }
+
+      // Pick folder for received files
+      if (target.closest('#btn-pick-received-files-dir')) {
+        try {
+          const picked = await commands.pickReceivedFilesDir();
+          if (picked !== null) {
+            const oldSettings = store.get('settings');
+            const settings = { ...oldSettings, received_files_dir: picked };
+            await commands.updateSettings(settings);
+            store.set('settings', settings);
+            const display = document.getElementById('received-files-display');
+            if (display) display.textContent = this.formatReceivedFilesDir(picked);
+          }
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
         }
@@ -856,6 +875,9 @@ class App {
           target.id === 'send-screenshots-toggle'
             ? { ...oldSettings, send_new_screenshots: (target as HTMLInputElement).checked }
             : { ...oldSettings, screenshots_folder: (target as HTMLSelectElement).value };
+        if (target.id === 'send-screenshots-toggle') {
+          document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
+        }
         try {
           await commands.updateSettings(settings);
           store.set('settings', settings);
@@ -867,6 +889,9 @@ class App {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           if (target.id === 'send-screenshots-toggle') {
             (target as HTMLInputElement).checked = oldSettings.send_new_screenshots;
+            document
+              .getElementById('screenshot-options')
+              ?.classList.toggle('hidden', !oldSettings.send_new_screenshots);
           } else {
             (target as HTMLSelectElement).value = oldSettings.screenshots_folder;
           }
@@ -874,29 +899,31 @@ class App {
         return;
       }
 
+      if (target.id === 'screenshot-target-select') {
+        const select = target as HTMLSelectElement;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, screenshot_target: select.value as ScreenshotTarget };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          select.value = oldSettings.screenshot_target || 'clipboard';
+        }
+        return;
+      }
+
       if (target.id === 'accept-files-toggle') {
         const checked = (target as HTMLInputElement).checked;
         const settings = { ...store.get('settings'), accept_files: checked };
+        document.getElementById('received-files-row')?.classList.toggle('hidden', !checked);
         try {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = !checked;
-        }
-        return;
-      }
-
-      if (target.id === 'received-files-input') {
-        const input = target as HTMLInputElement;
-        const oldSettings = store.get('settings');
-        const settings = { ...oldSettings, received_files_dir: input.value.trim() };
-        try {
-          await commands.updateSettings(settings);
-          store.set('settings', settings);
-        } catch (error) {
-          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
-          input.value = oldSettings.received_files_dir;
+          document.getElementById('received-files-row')?.classList.toggle('hidden', checked);
         }
         return;
       }
@@ -1270,8 +1297,16 @@ class App {
       // Update clipboard items content visibility (without re-rendering entire list)
       this.updateClipboardContentVisibility();
     } else if (view === 'settings') {
-      // Settings view updates itself via input change handlers
-      // Only need to update if navigating to settings with stale data
+      const screenshotTargetSelect = document.getElementById('screenshot-target-select') as HTMLSelectElement | null;
+      if (screenshotTargetSelect) {
+        screenshotTargetSelect.value = settings.screenshot_target || 'clipboard';
+      }
+      document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
+      document.getElementById('received-files-row')?.classList.toggle('hidden', !settings.accept_files);
+      const receivedFilesDisplay = document.getElementById('received-files-display');
+      if (receivedFilesDisplay) {
+        receivedFilesDisplay.textContent = this.formatReceivedFilesDir(settings.received_files_dir ?? '');
+      }
     }
   }
 
@@ -1369,6 +1404,30 @@ class App {
     } catch (error) {
       console.error('File drop is not available:', error);
     }
+  }
+
+  private formatReceivedFilesDir(raw: string): string {
+    if (!raw) {
+      return isDesktop() ? t('settings.defaultFolderDesktop') : t('settings.defaultFolderMobile');
+    }
+    if (raw.startsWith('content://')) {
+      try {
+        const decoded = decodeURIComponent(raw);
+        const treeIdx = decoded.indexOf('/tree/');
+        if (treeIdx !== -1) {
+          const afterTree = decoded.slice(treeIdx + '/tree/'.length).split('?')[0];
+          const colonIdx = afterTree.indexOf(':');
+          if (colonIdx !== -1) {
+            const sub = afterTree.slice(colonIdx + 1);
+            if (sub) return sub;
+          }
+        }
+      } catch {
+        // Fall back to raw URI if decoding fails
+      }
+      return raw;
+    }
+    return raw;
   }
 
   /** Photo folders reported by the phone; filled in after the settings view renders. */
@@ -1677,15 +1736,51 @@ class App {
           </div>
         </div>
 
-        <!-- History Settings -->
+        <!-- Clipboard -->
         <div class="mb-6">
           <div class="flex items-center gap-2 mb-3">
             <div class="icon-container-blue" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
-              ${icon('history', 12)}
+              ${icon('clipboard', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.history')}</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.clipboard')}</h2>
           </div>
           <div class="card overflow-hidden">
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">${t('settings.syncImages')}</span>
+                <span class="text-xs text-white/40">${t('settings.syncImagesHint')}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="sync-images-toggle"
+                ${settings.sync_images ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
+            <div class="p-4">
+              <span class="text-sm text-white/70 block">${t('settings.imageCompression')}</span>
+              <span class="text-xs text-white/40 block mb-2.5">${t('settings.imageCompressionHint')}</span>
+              <select id="image-compression-select" class="select w-full">
+                <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>${t('settings.imageCompression.off')}</option>
+                <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>${t('settings.imageCompression.balanced')}</option>
+                <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>${t('settings.imageCompression.strong')}</option>
+              </select>
+            </div>
+            <div class="divider"></div>
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">${t('settings.syncClear')}</span>
+                <span class="text-xs text-white/40">${t('settings.syncClearHint')}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="sync-clear-toggle"
+                ${settings.sync_clipboard_clear ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div class="divider"></div>
             <div class="flex items-center justify-between p-4">
               <span class="text-sm text-white/70">${t('settings.historyLimit')}</span>
               <select id="history-limit-select" class="select">
@@ -1710,6 +1805,77 @@ class App {
           </div>
         </div>
 
+        <!-- Files & Screenshots -->
+        <div class="mb-6">
+          <div class="flex items-center gap-2 mb-3">
+            <div class="icon-container-orange" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
+              ${icon('download', 12)}
+            </div>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${isAndroid() ? t('settings.filesAndScreenshots') : t('settings.files')}</h2>
+          </div>
+          <div class="card overflow-hidden">
+            ${
+              isAndroid()
+                ? `<label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">${t('settings.sendScreenshots')}</span>
+                <span class="text-xs text-white/40">${t('settings.sendScreenshotsHint')}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="send-screenshots-toggle"
+                ${settings.send_new_screenshots ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div id="screenshot-options" class="${settings.send_new_screenshots ? '' : 'hidden'}">
+              <div class="divider"></div>
+              <div class="p-4">
+                <span class="text-sm text-white/70 block">${t('settings.screenshotTarget')}</span>
+                <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenshotTargetHint')}</span>
+                <select id="screenshot-target-select" class="select w-full">
+                  <option value="clipboard" ${(settings.screenshot_target || 'clipboard') === 'clipboard' ? 'selected' : ''}>${t('settings.screenshotTarget.clipboard')}</option>
+                  <option value="file" ${settings.screenshot_target === 'file' ? 'selected' : ''}>${t('settings.screenshotTarget.file')}</option>
+                  <option value="both" ${settings.screenshot_target === 'both' ? 'selected' : ''}>${t('settings.screenshotTarget.both')}</option>
+                </select>
+              </div>
+              <div class="divider"></div>
+              <div class="p-4">
+                <span class="text-sm text-white/70 block">${t('settings.screenshotFolder')}</span>
+                <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenshotFolderHint')}</span>
+                <select id="screenshots-folder-select" class="select w-full">
+                  ${this.mediaFolderOptions(settings.screenshots_folder)}
+                </select>
+              </div>
+            </div>
+            <div class="divider"></div>`
+                : ''
+            }
+            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div>
+                <span class="text-sm text-white/70 block">${t('settings.acceptFiles')}</span>
+                <span class="text-xs text-white/40">${isDesktop() ? t('settings.acceptFilesHintDesktop') : t('settings.acceptFilesHint')}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="accept-files-toggle"
+                ${settings.accept_files ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            <div id="received-files-row" class="${settings.accept_files ? '' : 'hidden'}">
+              <div class="divider"></div>
+              <div class="flex items-center justify-between p-4 gap-3">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.receivedFilesDir')}</span>
+                  <span id="received-files-display" class="text-xs text-white/40 block truncate mt-0.5">${escapeHtml(this.formatReceivedFilesDir(settings.received_files_dir ?? ''))}</span>
+                </div>
+                <button type="button" id="btn-pick-received-files-dir" class="btn btn-secondary text-xs shrink-0" style="padding: 0.4rem 0.75rem; font-size: 0.75rem;">${t('settings.chooseFolder')}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Security -->
         <div class="mb-6">
           <div class="flex items-center gap-2 mb-3">
@@ -1722,12 +1888,10 @@ class App {
             ${
               store.get('vaultAuthMethod') === 'device'
                 ? ''
-                : `<div class="flex items-center justify-between p-4">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
-                <span class="text-xs text-white/40">${t('settings.lockWindowHint')}</span>
-              </div>
-              <select id="auto-lock-select" class="select">
+                : `<div class="p-4">
+              <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
+              <span class="text-xs text-white/40 block mb-2.5">${t('settings.lockWindowHint')}</span>
+              <select id="auto-lock-select" class="select w-full">
                 <option value="0" ${settings.auto_lock_minutes === 0 ? 'selected' : ''}>${t('settings.autoLock.never')}</option>
                 <option value="1" ${settings.auto_lock_minutes === 1 ? 'selected' : ''}>1 ${formatMinuteUnit(1)}</option>
                 <option value="5" ${settings.auto_lock_minutes === 5 ? 'selected' : ''}>5 ${formatMinuteUnit(5)}</option>
@@ -1763,98 +1927,6 @@ class App {
                 class="checkbox"
               />
             </label>
-            <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.syncClear')}</span>
-                <span class="text-xs text-white/40">${t('settings.syncClearHint')}</span>
-              </div>
-              <input
-                type="checkbox"
-                id="sync-clear-toggle"
-                ${settings.sync_clipboard_clear ? 'checked' : ''}
-                class="checkbox"
-              />
-            </label>
-            <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.syncImages')}</span>
-                <span class="text-xs text-white/40">${t('settings.syncImagesHint')}</span>
-              </div>
-              <input
-                type="checkbox"
-                id="sync-images-toggle"
-                ${settings.sync_images ? 'checked' : ''}
-                class="checkbox"
-              />
-            </label>
-            <div class="divider"></div>
-            <div class="flex items-center justify-between p-4 gap-4">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.imageCompression')}</span>
-                <span class="text-xs text-white/40">${t('settings.imageCompressionHint')}</span>
-              </div>
-              <select id="image-compression-select" class="select">
-                <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>${t('settings.imageCompression.off')}</option>
-                <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>${t('settings.imageCompression.balanced')}</option>
-                <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>${t('settings.imageCompression.strong')}</option>
-              </select>
-            </div>
-            ${
-              isAndroid()
-                ? `<div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.sendScreenshots')}</span>
-                <span class="text-xs text-white/40">${t('settings.sendScreenshotsHint')}</span>
-              </div>
-              <input
-                type="checkbox"
-                id="send-screenshots-toggle"
-                ${settings.send_new_screenshots ? 'checked' : ''}
-                class="checkbox"
-              />
-            </label>
-            <div class="divider"></div>
-            <div class="flex items-center justify-between p-4 gap-4">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.screenshotFolder')}</span>
-                <span class="text-xs text-white/40">${t('settings.screenshotFolderHint')}</span>
-              </div>
-              <select id="screenshots-folder-select" class="select max-w-[55%]">
-                ${this.mediaFolderOptions(settings.screenshots_folder)}
-              </select>
-            </div>`
-                : ''
-            }
-            <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.acceptFiles')}</span>
-                <span class="text-xs text-white/40">${isDesktop() ? t('settings.acceptFilesHintDesktop') : t('settings.acceptFilesHint')}</span>
-              </div>
-              <input
-                type="checkbox"
-                id="accept-files-toggle"
-                ${settings.accept_files ? 'checked' : ''}
-                class="checkbox"
-              />
-            </label>
-            <div class="divider"></div>
-            <div class="p-4">
-              <span class="text-sm text-white/70 block">${t('settings.receivedFilesDir')}</span>
-              <span class="text-xs text-white/40 block mb-2">${
-                isDesktop() ? t('settings.receivedFilesDirHintDesktop') : t('settings.receivedFilesDirHintMobile')
-              }</span>
-              <input
-                id="received-files-input"
-                type="text"
-                class="input w-full font-mono text-xs"
-                placeholder="${isDesktop() ? '~/Desktop' : 'Clipper'}"
-                value="${escapeHtml(settings.received_files_dir ?? '')}"
-              />
-            </div>
             ${
               isDesktop()
                 ? `<div class="divider"></div>
@@ -1879,12 +1951,10 @@ class App {
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.system')}</h2>
           </div>
           <div class="card overflow-hidden">
-            <div class="flex items-center justify-between p-4 gap-4">
-              <div>
-                <span class="text-sm text-white/70 block">${t('settings.language')}</span>
-                <span class="text-xs text-white/40">${t('settings.languageHint')}</span>
-              </div>
-              <select id="language-select" class="select">
+            <div class="p-4">
+              <span class="text-sm text-white/70 block">${t('settings.language')}</span>
+              <span class="text-xs text-white/40 block mb-2.5">${t('settings.languageHint')}</span>
+              <select id="language-select" class="select w-full">
                 <option value="system" ${(settings.language || 'system') === 'system' ? 'selected' : ''}>${t('settings.language.system')}</option>
                 <option value="en" ${settings.language === 'en' ? 'selected' : ''}>${t('settings.language.en')}</option>
                 <option value="ru" ${settings.language === 'ru' ? 'selected' : ''}>${t('settings.language.ru')}</option>

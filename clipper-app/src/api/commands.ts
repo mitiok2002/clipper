@@ -168,6 +168,10 @@ export async function updateSettings(settings: AppSettings): Promise<void> {
   return invoke('update_settings', { settings });
 }
 
+export async function pickReceivedFilesDir(): Promise<string | null> {
+  return invoke<string | null>('pick_received_files_dir');
+}
+
 export async function getDeviceInfo(): Promise<DeviceInfo> {
   return invoke('get_device_info');
 }

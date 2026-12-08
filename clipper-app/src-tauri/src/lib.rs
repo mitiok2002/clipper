@@ -163,6 +163,7 @@ pub fn run() {
             commands::set_clipboard,
             commands::copy_history_entry,
             commands::get_media_folders,
+            commands::pick_received_files_dir,
             commands::send_files,
             commands::clear_clipboard_history,
             commands::get_settings,

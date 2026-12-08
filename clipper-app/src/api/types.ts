@@ -78,6 +78,9 @@ export type AppLanguage = 'system' | 'en' | 'ru';
 /** How much images are shrunk before sending. */
 export type ImageCompression = 'off' | 'balanced' | 'strong';
 
+/** Where newly captured Android screenshots are sent. */
+export type ScreenshotTarget = 'clipboard' | 'file' | 'both';
+
 export interface AppSettings {
   language: AppLanguage;
   device_name: string;
@@ -103,8 +106,10 @@ export interface AppSettings {
   /** Sync images (screenshots, copied pictures), not just text */
   sync_images: boolean;
   image_compression: ImageCompression;
-  /** Android: send each new screenshot to paired devices as a file. */
+  /** Android: send each new screenshot to paired devices. */
   send_new_screenshots: boolean;
+  /** Android: where new screenshots are delivered ('clipboard', 'file', or 'both'). */
+  screenshot_target: ScreenshotTarget;
   /** Android: watched photo folder, e.g. "Pictures/Screenshots/". */
   screenshots_folder: string;
   /** Save files that paired devices send. */

@@ -16,11 +16,13 @@ import android.net.LinkProperties
 import android.net.LocalSocket
 import android.net.Network
 import android.net.LocalSocketAddress
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.widget.Toast
 import android.util.Log
@@ -134,6 +136,13 @@ class ClipperSyncService : Service() {
             instance?.let { s -> s.mainHandler.post { s.updateWatcher() } }
         }
 
+        /** Result from [FolderPickerActivity]: persisted SAF tree URI, or null if cancelled. */
+        fun onFolderPicked(uri: String?) {
+            val json = JSONObject().put("t", "folderpicked")
+            if (uri != null) json.put("uri", uri)
+            instance?.sendJson(json)
+        }
+
         fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
     }
 
@@ -149,6 +158,7 @@ class ClipperSyncService : Service() {
     /** Screenshot settings from the Rust core (sent on every connect). */
     private var watchScreenshots = false
     private var screenshotsFolder = ""
+    private var screenshotTarget = "clipboard"
     private var watcher: ScreenshotWatcher? = null
     private var askedForMedia = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -316,6 +326,9 @@ class ClipperSyncService : Service() {
                 msg.optLong("size"),
                 msg.optString("from"),
             )
+            "pickfolder" -> mainHandler.post {
+                if (!FolderPickerActivity.start(this)) onFolderPicked(null)
+            }
             "savefile" -> {
                 val staged = File(msg.optString("path"))
                 val name = msg.optString("name").ifBlank { "file" }
@@ -336,21 +349,23 @@ class ClipperSyncService : Service() {
             "config" -> {
                 val watch = msg.optBoolean("watch")
                 val folder = msg.optString("folder")
+                val target = msg.optString("target", "clipboard").ifBlank { "clipboard" }
                 val lang = msg.optString("lang", "system")
                 mainHandler.post {
-                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder")
+                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder target=$target")
                     // Turning it on again is a fresh request: ask for access again.
                     if (watch && !watchScreenshots) askedForMedia = false
                     watchScreenshots = watch
                     screenshotsFolder = folder
+                    screenshotTarget = target
                     updateWatcher()
                     try {
-                        val target = when (lang) {
+                        val locales = when (lang) {
                             "en", "ru" -> LocaleListCompat.forLanguageTags(lang)
                             else -> LocaleListCompat.getEmptyLocaleList()
                         }
-                        if (AppCompatDelegate.getApplicationLocales() != target) {
-                            AppCompatDelegate.setApplicationLocales(target)
+                        if (AppCompatDelegate.getApplicationLocales() != locales) {
+                            AppCompatDelegate.setApplicationLocales(locales)
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to update application locales", e)
@@ -392,8 +407,16 @@ class ClipperSyncService : Service() {
         }.start()
         if (wanted && watcher == null) {
             Log.i(TAG, "Starting screenshot watcher for $screenshotsFolder")
-            watcher = ScreenshotWatcher(this, screenshotsFolder) { name, bytes -> sendFile(name, null, bytes) }
-                .also { it.start() }
+            watcher = ScreenshotWatcher(this, screenshotsFolder) { name, bytes ->
+                when (screenshotTarget) {
+                    "file" -> sendFile(name, null, bytes)
+                    "both" -> {
+                        sendImage(bytes, force = true)
+                        sendFile(name, null, bytes)
+                    }
+                    else -> sendImage(bytes, force = true)
+                }
+            }.also { it.start() }
         }
     }
 
@@ -409,6 +432,32 @@ class ClipperSyncService : Service() {
      * no storage permission needed for files we create). MediaStore renames on clashes.
      */
     private fun saveToDownloads(staged: File, name: String, mime: String, folder: String) {
+        if (folder.startsWith("content://")) {
+            try {
+                if (!staged.exists()) return
+                val treeUri = Uri.parse(folder)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val docUri = DocumentsContract.createDocument(contentResolver, parentDocUri, mime, name)
+                    ?: throw IllegalStateException("Document creation failed")
+                contentResolver.openOutputStream(docUri)?.use { out ->
+                    staged.inputStream().use { it.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open output stream")
+                val label = docId.substringAfter(':', docId).ifBlank { docId }
+                Log.i(TAG, "Saved $name to $label")
+                mainHandler.post {
+                    Toast.makeText(this, getString(R.string.file_saved, name, label), Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not save $name", e)
+                mainHandler.post {
+                    Toast.makeText(this, getString(R.string.file_save_failed, name), Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                staged.delete()
+            }
+            return
+        }
         val sub = folder.trim().trim('/').ifBlank { "Clipper" }
             .replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
         try {

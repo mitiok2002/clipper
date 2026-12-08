@@ -8,7 +8,7 @@
 //! carrying newline-delimited JSON:
 //!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
 //!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
-//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/","lang":"system"}
+//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/","target":"clipboard","lang":"system"}
 //!                    | {"t":"notice","text":"..."}
 //!                    | {"t":"savefile","path":"<cache file>","name":"a.pdf","mime":"...","folder":"Clipper"}
 //!   service -> Rust: {"t":"copy","text":"..."}
@@ -53,6 +53,8 @@ enum Message {
         watch: bool,
         folder: String,
         #[serde(default)]
+        target: crate::storage::ScreenshotTarget,
+        #[serde(default)]
         lang: String,
     },
     /// A short message the service shows as a toast (e.g. why a file was not sent).
@@ -81,10 +83,35 @@ enum Message {
     /// The user's answer to an Offer.
     #[serde(rename = "offerreply")]
     OfferReply { id: String, accept: bool },
+    /// Ask the service to launch the Android folder picker (SAF document tree).
+    #[serde(rename = "pickfolder")]
+    PickFolder,
+    /// The folder URI chosen by the user (or None if cancelled).
+    #[serde(rename = "folderpicked")]
+    FolderPicked {
+        #[serde(default)]
+        uri: Option<String>,
+    },
 }
 
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
 static MEDIA_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Pending oneshot waiting for the user to pick a folder via SAF.
+static FOLDER_PICKER: Mutex<Option<tokio::sync::oneshot::Sender<Option<String>>>> = Mutex::new(None);
+
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        *FOLDER_PICKER.lock().unwrap() = Some(tx);
+    }
+    if !send(Message::PickFolder) {
+        *FOLDER_PICKER.lock().unwrap() = None;
+        return Err("Sync service is not connected".to_string());
+    }
+    rx.await
+        .map_err(|_| "Folder picker was cancelled".to_string())
+}
 
 pub fn media_folders() -> Vec<String> {
     MEDIA_FOLDERS.lock().unwrap().clone()
@@ -94,6 +121,7 @@ fn config_message(settings: &AppSettings) -> Message {
     Message::Config {
         watch: settings.send_new_screenshots,
         folder: settings.screenshots_folder.clone(),
+        target: settings.screenshot_target,
         lang: settings.language.clone(),
     }
 }
@@ -328,6 +356,12 @@ async fn handle_incoming(
         }
         Ok(Message::OfferReply { id, accept }) => {
             crate::transfer::respond_offer(&id, accept);
+            return;
+        }
+        Ok(Message::FolderPicked { uri }) => {
+            if let Some(tx) = FOLDER_PICKER.lock().unwrap().take() {
+                let _ = tx.send(uri);
+            }
             return;
         }
         Ok(Message::Network) => {

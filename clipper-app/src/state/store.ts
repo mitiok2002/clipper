@@ -111,6 +111,7 @@ class Store {
         sync_images: true,
         image_compression: 'balanced',
         send_new_screenshots: false,
+        screenshot_target: 'clipboard',
         screenshots_folder: 'Pictures/Screenshots/',
         accept_files: true,
         received_files_dir: '',
