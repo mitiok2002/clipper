@@ -72,10 +72,14 @@ export interface SecretStorageStatus {
 }
 
 // Settings types
+/** Interface language setting ('system' follows OS locale). */
+export type AppLanguage = 'system' | 'en' | 'ru';
+
 /** How much images are shrunk before sending. */
 export type ImageCompression = 'off' | 'balanced' | 'strong';
 
 export interface AppSettings {
+  language: AppLanguage;
   device_name: string;
   auto_sync_enabled: boolean;
   clipboard_history_limit: number;

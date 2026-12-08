@@ -1,5 +1,7 @@
 // Error handling utilities
 
+import { t } from '../i18n';
+
 /**
  * Extracts a user-friendly error message from various error types.
  * Handles Error objects, strings, and unknown error types.
@@ -14,7 +16,7 @@ export function getErrorMessage(error: unknown): string {
   if (error && typeof error === 'object' && 'message' in error) {
     return String((error as { message: unknown }).message);
   }
-  return 'An unexpected error occurred';
+  return t('error.unexpected');
 }
 
 /**

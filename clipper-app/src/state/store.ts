@@ -94,6 +94,7 @@ class Store {
       showPairingModal: false,
       pairingModalMode: null,
       settings: {
+        language: 'system',
         device_name: 'My Device',
         auto_sync_enabled: true,
         clipboard_history_limit: 50,

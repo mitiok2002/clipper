@@ -56,6 +56,8 @@ pub struct AppSettings {
     pub received_files_dir: String,
     /// Bundle identifiers of apps whose copies are never synced (macOS).
     pub ignored_apps: Vec<String>,
+    /// UI language preference: "system", "en", or "ru".
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -81,6 +83,7 @@ impl Default for AppSettings {
             accept_files: true,
             received_files_dir: String::new(),
             ignored_apps: default_ignored_apps(),
+            language: "system".to_string(),
         }
     }
 }
@@ -126,4 +129,31 @@ pub fn save_settings(settings: &AppSettings) -> Result<()> {
     let content = serde_json::to_string_pretty(settings)?;
     std::fs::write(&path, content)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_language_is_system() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.language, "system");
+    }
+
+    #[test]
+    fn deserialize_without_language_defaults_to_system() {
+        let json = r#"{"device_name":"TestDevice","auto_sync_enabled":false}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize old settings");
+        assert_eq!(settings.device_name, "TestDevice");
+        assert!(!settings.auto_sync_enabled);
+        assert_eq!(settings.language, "system");
+    }
+
+    #[test]
+    fn deserialize_explicit_language() {
+        let json = r#"{"language":"ru"}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize settings with language");
+        assert_eq!(settings.language, "ru");
+    }
 }

@@ -8,7 +8,7 @@
 //! carrying newline-delimited JSON:
 //!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
 //!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
-//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/"}
+//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/","lang":"system"}
 //!                    | {"t":"notice","text":"..."}
 //!                    | {"t":"savefile","path":"<cache file>","name":"a.pdf","mime":"...","folder":"Clipper"}
 //!   service -> Rust: {"t":"copy","text":"..."}
@@ -49,7 +49,12 @@ enum Message {
         #[serde(default)]
         force: bool,
     },
-    Config { watch: bool, folder: String },
+    Config {
+        watch: bool,
+        folder: String,
+        #[serde(default)]
+        lang: String,
+    },
     /// A short message the service shows as a toast (e.g. why a file was not sent).
     Notice { text: String },
     #[serde(rename = "savefile")]
@@ -89,6 +94,7 @@ fn config_message(settings: &AppSettings) -> Message {
     Message::Config {
         watch: settings.send_new_screenshots,
         folder: settings.screenshots_folder.clone(),
+        lang: settings.language.clone(),
     }
 }
 

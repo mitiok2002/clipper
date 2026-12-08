@@ -6,8 +6,25 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { icon, type IconName } from './components/icons';
 import { $, escapeHtml, formatTime, truncate } from './utils/dom';
 import { getErrorMessage } from './utils/error';
+import {
+  formatDeviceUnit,
+  formatFileGenUnit,
+  formatFileUnit,
+  formatItemUnit,
+  formatMinuteUnit,
+  formatPairedUnit,
+  setLanguage,
+  t,
+} from './i18n';
 import { isAndroid, isDesktop, isMac } from './utils/platform';
-import type { ClipboardEntry, DiscoveredPeer, ImageCompression, PairedPeer, SecretStorageMethod } from './api/types';
+import type {
+  AppLanguage,
+  ClipboardEntry,
+  DiscoveredPeer,
+  ImageCompression,
+  PairedPeer,
+  SecretStorageMethod,
+} from './api/types';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
 // causing "image/svg+xml is not a valid JavaScript MIME type" error on first load
 import logoDark from './assets/logo_dark.svg?url';
@@ -29,17 +46,17 @@ class App {
   private getSecureStorageLabel(method: SecretStorageMethod | null): string {
     switch (method) {
       case 'androidBiometric':
-        return 'Biometric';
+        return t('security.biometric');
       case 'iOSBiometric':
-        return 'Face ID / Touch ID';
+        return t('security.iosBiometric');
       case 'macOSKeychain':
-        return 'Keychain';
+        return t('security.macosKeychain');
       case 'windowsCredentialManager':
-        return 'Windows Hello';
+        return t('security.windowsHello');
       case 'linuxSecretService':
-        return 'System Keyring';
+        return t('security.linuxKeyring');
       default:
-        return 'Secure Storage';
+        return t('security.secureStorage');
     }
   }
 
@@ -69,7 +86,13 @@ class App {
       // This ensures device name is available for the lock screen
       try {
         const settings = await commands.getSettings();
-        store.set('settings', settings);
+        const normalizedSettings = {
+          ...store.get('settings'),
+          ...settings,
+          language: settings.language || 'system',
+        };
+        store.set('settings', normalizedSettings);
+        setLanguage(normalizedSettings.language);
       } catch (settingsError) {
         console.error('Failed to load settings:', settingsError);
       }
@@ -148,7 +171,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
         }
         return;
       }
@@ -209,14 +232,14 @@ class App {
             this.pairingTimeout = setTimeout(() => {
               const session = store.get('activePairingSession');
               if (session && session.state === 'Initiated') {
-                store.addToast('Pairing timed out. Make sure the other device is nearby and the app is open.', 'error');
+                store.addToast(t('toast.pairingTimeout'), 'error');
                 store.set('showPairingModal', false);
                 store.set('activePairingSession', null);
                 commands.cancelPairing(session.session_id).catch(() => {});
               }
             }, 30000);
           } catch (error) {
-            store.addToast(`Failed to initiate pairing: ${getErrorMessage(error)}`, 'error');
+            store.addToast(t('toast.pairingInitFailed', { error: getErrorMessage(error) }), 'error');
             store.set('showPairingModal', false);
             store.set('activePairingSession', null);
           }
@@ -232,9 +255,9 @@ class App {
           try {
             await commands.removePairedPeer(peerId);
             store.removePairedPeer(peerId);
-            store.addToast('Device unpaired', 'success');
+            store.addToast(t('toast.deviceUnpaired'), 'success');
           } catch (error) {
-            store.addToast(`Failed to unpair: ${getErrorMessage(error)}`, 'error');
+            store.addToast(t('toast.unpairFailed', { error: getErrorMessage(error) }), 'error');
           }
         }
         return;
@@ -260,14 +283,15 @@ class App {
           store.set('discoveredPeers', result.discovered_peers);
 
           if (result.discovered_peers.length > 0) {
-            store.addToast(`Found ${result.discovered_peers.length} device(s) on network`, 'success');
+            const count = result.discovered_peers.length;
+            store.addToast(t('toast.devicesFound', { count, unit: formatDeviceUnit(count) }), 'success');
           } else if (result.paired_count > 0 && result.connections_healthy) {
-            store.addToast(`No new devices found (${result.paired_count} paired connected)`, 'info');
+            store.addToast(t('toast.noNewDevicesConnected', { count: result.paired_count }), 'info');
           } else {
-            store.addToast('No devices found', 'info');
+            store.addToast(t('toast.noDevicesFound'), 'info');
           }
         } catch (error) {
-          store.addToast(`Refresh failed: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.refreshFailed', { error: getErrorMessage(error) }), 'error');
         } finally {
           btn.innerHTML = icon('refreshCw', 14);
           btn.classList.remove('pointer-events-none');
@@ -279,7 +303,7 @@ class App {
       if (target.closest('#btn-clear-history') || target.closest('#btn-clear-all-history')) {
         const historyCount = store.get('clipboardHistory').length;
         if (historyCount === 0) {
-          store.addToast('History is already empty', 'info');
+          store.addToast(t('toast.historyAlreadyEmpty'), 'info');
           return;
         }
         store.set('showClearHistoryConfirm', true);
@@ -292,9 +316,9 @@ class App {
           await commands.clearClipboardHistory();
           store.set('clipboardHistory', []);
           store.set('showClearHistoryConfirm', false);
-          store.addToast('History cleared', 'success');
+          store.addToast(t('toast.historyCleared'), 'success');
         } catch (error) {
-          store.addToast(`Failed to clear history: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.clearHistoryFailed', { error: getErrorMessage(error) }), 'error');
         }
         return;
       }
@@ -313,7 +337,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
         }
         return;
       }
@@ -327,7 +351,7 @@ class App {
           await commands.lockVault();
           // vaultStatus will be updated via event, triggering re-render to lock screen
         } catch (error) {
-          store.addToast(`Failed to lock vault: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.lockVaultFailed', { error: getErrorMessage(error) }), 'error');
           lockVaultBtn.disabled = false;
           lockVaultBtn.innerHTML = icon('lock', 16);
         }
@@ -341,7 +365,7 @@ class App {
         if (session && !acceptBtn.disabled && !this.pairingInProgress) {
           acceptBtn.disabled = true;
           this.pairingInProgress = true;
-          acceptBtn.textContent = 'Accepting...';
+          acceptBtn.textContent = t('common.accepting');
           try {
             const pin = await commands.respondToPairing(session.session_id, true);
             if (pin) {
@@ -349,9 +373,9 @@ class App {
               store.set('pairingModalMode', 'confirm');
             }
           } catch (error) {
-            store.addToast(`Failed to accept pairing: ${getErrorMessage(error)}`, 'error');
+            store.addToast(t('toast.acceptPairingFailed', { error: getErrorMessage(error) }), 'error');
             acceptBtn.disabled = false;
-            acceptBtn.textContent = 'Accept';
+            acceptBtn.textContent = t('common.accept');
           } finally {
             this.pairingInProgress = false;
           }
@@ -367,7 +391,7 @@ class App {
           try {
             await commands.respondToPairing(session.session_id, false);
           } catch (error) {
-            store.addToast(`Failed to reject pairing: ${getErrorMessage(error)}`, 'error');
+            store.addToast(t('toast.rejectPairingFailed', { error: getErrorMessage(error) }), 'error');
           } finally {
             store.set('showPairingModal', false);
             store.set('activePairingSession', null);
@@ -381,18 +405,18 @@ class App {
         const session = store.get('activePairingSession');
         if (session && session.pin && !confirmBtn.disabled) {
           confirmBtn.disabled = true;
-          confirmBtn.textContent = 'Confirming...';
+          confirmBtn.textContent = t('common.confirming');
           try {
             const success = await commands.confirmPairing(session.session_id, session.pin);
             if (!success) {
-              store.addToast('PIN verification failed', 'error');
+              store.addToast(t('toast.pinVerifyFailed'), 'error');
               confirmBtn.disabled = false;
-              confirmBtn.textContent = 'Confirm';
+              confirmBtn.textContent = t('common.confirm');
             }
           } catch (error) {
-            store.addToast(`Failed to confirm pairing: ${getErrorMessage(error)}`, 'error');
+            store.addToast(t('toast.confirmPairingFailed', { error: getErrorMessage(error) }), 'error');
             confirmBtn.disabled = false;
-            confirmBtn.textContent = 'Confirm';
+            confirmBtn.textContent = t('common.confirm');
           }
         }
         return;
@@ -420,14 +444,14 @@ class App {
 
         if (pin.length < 4) {
           if (errorEl) {
-            errorEl.textContent = 'PIN must be at least 4 digits';
+            errorEl.textContent = t('lock.pinMinLength');
             errorEl.classList.remove('hidden');
           }
           return;
         }
 
         unlockBtn.disabled = true;
-        unlockBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>Unlocking...</span>`;
+        unlockBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('lock.unlocking')}</span>`;
 
         try {
           await commands.unlockVault(pin);
@@ -438,7 +462,7 @@ class App {
             errorEl.classList.remove('hidden');
           }
           unlockBtn.disabled = false;
-          unlockBtn.innerHTML = `${icon('unlock', 18)}<span>Unlock</span>`;
+          unlockBtn.innerHTML = `${icon('unlock', 18)}<span>${t('lock.unlock')}</span>`;
           if (pinInput) {
             pinInput.value = '';
             pinInput.focus();
@@ -455,7 +479,7 @@ class App {
         const methodLabel = this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
 
         unlockSecureBtn.disabled = true;
-        unlockSecureBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>Unlocking...</span>`;
+        unlockSecureBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('lock.unlocking')}</span>`;
 
         try {
           // unlockVault() auto-detects auth method - no PIN needed for secure storage
@@ -467,9 +491,9 @@ class App {
           // Map backend errors to user-friendly messages
           let displayMessage = errorMessage;
           if (errorMessage.toLowerCase().includes('cancel')) {
-            displayMessage = 'Authentication cancelled. Tap to try again.';
+            displayMessage = t('lock.authCancelled');
           } else if (errorMessage.toLowerCase().includes('not found')) {
-            displayMessage = 'Security key not found. You may need to reset your vault.';
+            displayMessage = t('lock.keyNotFound');
           }
 
           if (errorEl) {
@@ -477,7 +501,7 @@ class App {
             errorEl.classList.remove('hidden');
           }
           unlockSecureBtn.disabled = false;
-          unlockSecureBtn.innerHTML = `${icon('shield', 18)}<span>Unlock with ${escapeHtml(methodLabel)}</span>`;
+          unlockSecureBtn.innerHTML = `${icon('shield', 18)}<span>${t('lock.unlockWith', { method: escapeHtml(methodLabel) })}</span>`;
         }
         return;
       }
@@ -492,16 +516,16 @@ class App {
       const migrationResetBtn = target.closest('#btn-migration-reset') as HTMLButtonElement | null;
       if (migrationResetBtn) {
         migrationResetBtn.disabled = true;
-        migrationResetBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>Resetting...</span>`;
+        migrationResetBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('migration.resetting')}</span>`;
 
         try {
           await commands.resetVault();
           // Vault status becomes NotSetup, triggering re-render to onboarding
-          store.addToast('Vault reset. Please set up again.', 'info');
+          store.addToast(t('toast.vaultReset'), 'info');
         } catch (error) {
-          store.addToast(`Failed to reset vault: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.resetVaultFailed', { error: getErrorMessage(error) }), 'error');
           migrationResetBtn.disabled = false;
-          migrationResetBtn.innerHTML = `${icon('refreshCw', 18)}<span>Reset & Upgrade</span>`;
+          migrationResetBtn.innerHTML = `${icon('refreshCw', 18)}<span>${t('migration.resetAndUpgrade')}</span>`;
         }
         return;
       }
@@ -521,7 +545,7 @@ class App {
 
         if (inputValue.toUpperCase() !== 'RESET') {
           if (errorEl) {
-            errorEl.textContent = 'Please type RESET to confirm';
+            errorEl.textContent = t('reset.errorRequired');
             errorEl.classList.remove('hidden');
           }
           return;
@@ -529,21 +553,21 @@ class App {
 
         // Disable button and show loading
         resetConfirmBtn.disabled = true;
-        resetConfirmBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>Resetting...</span>`;
+        resetConfirmBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('migration.resetting')}</span>`;
 
         try {
           await commands.resetVault();
           store.set('showResetConfirmation', false);
           store.set('vaultStatus', 'NotSetup');
           store.set('onboardingStep', 'device-name');
-          store.addToast('Vault reset. Please set up again.', 'info');
+          store.addToast(t('toast.vaultReset'), 'info');
         } catch (error) {
           if (errorEl) {
             errorEl.textContent = getErrorMessage(error);
             errorEl.classList.remove('hidden');
           }
           resetConfirmBtn.disabled = false;
-          resetConfirmBtn.innerHTML = `${icon('trash', 18)}<span>Reset Everything</span>`;
+          resetConfirmBtn.innerHTML = `${icon('trash', 18)}<span>${t('reset.confirm')}</span>`;
         }
         return;
       }
@@ -557,7 +581,7 @@ class App {
 
         if (deviceName.length < 1) {
           if (errorEl) {
-            errorEl.textContent = 'Please enter a device name';
+            errorEl.textContent = t('onboarding.deviceNameRequired');
             errorEl.classList.remove('hidden');
           }
           return;
@@ -615,7 +639,7 @@ class App {
           // Reset onboarding state
           store.set('onboardingStep', null);
           store.set('onboardingDeviceName', '');
-          store.addToast('Vault created successfully!', 'success');
+          store.addToast(t('toast.vaultCreated'), 'success');
           // Vault status will be updated via event
         } catch (error) {
           if (errorEl) {
@@ -667,7 +691,7 @@ class App {
         // Validate PIN length
         if (pin.length < 4 || pin.length > 8) {
           if (errorEl) {
-            errorEl.textContent = 'PIN must be 4-8 digits';
+            errorEl.textContent = t('onboarding.pinLengthError');
             errorEl.classList.remove('hidden');
           }
           return;
@@ -676,7 +700,7 @@ class App {
         // Validate PIN is numeric
         if (!/^\d+$/.test(pin)) {
           if (errorEl) {
-            errorEl.textContent = 'PIN must contain only digits';
+            errorEl.textContent = t('onboarding.pinDigitsError');
             errorEl.classList.remove('hidden');
           }
           return;
@@ -685,7 +709,7 @@ class App {
         // Validate PIN confirmation matches
         if (pin !== confirmPin) {
           if (errorEl) {
-            errorEl.textContent = 'PINs do not match';
+            errorEl.textContent = t('onboarding.pinMismatchError');
             errorEl.classList.remove('hidden');
           }
           return;
@@ -693,7 +717,7 @@ class App {
 
         // Disable button and show loading
         completeSetupBtn.disabled = true;
-        completeSetupBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>Setting up...</span>`;
+        completeSetupBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('onboarding.settingUp')}</span>`;
 
         try {
           const deviceName = store.get('onboardingDeviceName');
@@ -714,14 +738,14 @@ class App {
           store.set('onboardingDeviceName', '');
 
           // Vault status will be updated via event, triggering re-render
-          store.addToast('Vault created successfully!', 'success');
+          store.addToast(t('toast.vaultCreated'), 'success');
         } catch (error) {
           if (errorEl) {
             errorEl.textContent = getErrorMessage(error);
             errorEl.classList.remove('hidden');
           }
           completeSetupBtn.disabled = false;
-          completeSetupBtn.innerHTML = `${icon('check', 18)}<span>Complete Setup</span>`;
+          completeSetupBtn.innerHTML = `${icon('check', 18)}<span>${t('onboarding.completeSetup')}</span>`;
         }
         return;
       }
@@ -741,6 +765,23 @@ class App {
     this.root.addEventListener('change', async (e) => {
       const target = e.target as HTMLInputElement | HTMLSelectElement;
 
+      // Interface language select
+      if (target.id === 'language-select') {
+        const value = (target as HTMLSelectElement).value as AppLanguage;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, language: value };
+        try {
+          await commands.updateSettings(settings);
+          setLanguage(value);
+          store.set('settings', settings);
+          this.render();
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          (target as HTMLSelectElement).value = oldSettings.language || 'system';
+        }
+        return;
+      }
+
       // Auto-lock timer select
       if (target.id === 'auto-lock-select') {
         const value = parseInt((target as HTMLSelectElement).value, 10);
@@ -750,7 +791,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLSelectElement).value = String(oldSettings.auto_lock_minutes);
         }
         return;
@@ -764,7 +805,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = oldSettings.remember_unlock;
         }
         return;
@@ -779,7 +820,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLSelectElement).value = String(oldSettings.clipboard_history_limit);
         }
         return;
@@ -803,7 +844,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = !checked;
         }
         return;
@@ -823,7 +864,7 @@ class App {
             [1500, 5000].forEach((ms) => setTimeout(() => void this.refreshMediaFolders(), ms));
           }
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           if (target.id === 'send-screenshots-toggle') {
             (target as HTMLInputElement).checked = oldSettings.send_new_screenshots;
           } else {
@@ -840,7 +881,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = !checked;
         }
         return;
@@ -854,7 +895,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           input.value = oldSettings.received_files_dir;
         }
         return;
@@ -868,7 +909,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           select.value = oldSettings.image_compression;
         }
         return;
@@ -884,7 +925,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
         }
         return;
       }
@@ -897,7 +938,7 @@ class App {
           await commands.updateSettings(settings);
           store.set('settings', settings);
         } catch (error) {
-          store.addToast(`Failed to update settings: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = !checked;
         }
         return;
@@ -910,7 +951,7 @@ class App {
           const { setAutostart } = await import('./api/autostart');
           await setAutostart(checked);
         } catch (error) {
-          store.addToast(`Failed to update autostart: ${getErrorMessage(error)}`, 'error');
+          store.addToast(t('toast.autostartFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLInputElement).checked = !checked;
         }
         return;
@@ -930,7 +971,7 @@ class App {
               await commands.updateSettings(settings);
               store.set('settings', settings);
             } catch (error) {
-              store.addToast(`Failed to update device name: ${getErrorMessage(error)}`, 'error');
+              store.addToast(t('toast.deviceNameFailed', { error: getErrorMessage(error) }), 'error');
             }
           }
         }
@@ -958,7 +999,7 @@ class App {
 
     eventManager.on('clipboardReceived', (entry) => {
       store.addClipboardEntry(entry);
-      store.addToast(`Clipboard received from ${entry.origin_device_name}`, 'success');
+      store.addToast(t('toast.clipboardReceived', { device: entry.origin_device_name }), 'success');
     });
 
     eventManager.on('clipboardSent', (entry) => {
@@ -972,7 +1013,11 @@ class App {
       .catch(() => {});
 
     eventManager.on('fileReceived', (payload) => {
-      store.addToast(`Saved ${payload.name ?? 'file'} from ${payload.from}`, 'success', 4000);
+      store.addToast(
+        t('toast.fileSaved', { name: payload.name ?? t('common.file'), device: payload.from }),
+        'success',
+        4000,
+      );
     });
 
     eventManager.on('pairingRequest', (payload) => {
@@ -1008,7 +1053,7 @@ class App {
       if (this.pairingTimeout) clearTimeout(this.pairingTimeout);
       store.set('showPairingModal', false);
       store.set('activePairingSession', null);
-      store.addToast(`Paired with ${payload.deviceName}!`, 'success');
+      store.addToast(t('toast.pairedWith', { device: payload.deviceName }), 'success');
       // Remove the newly paired peer from discovered list immediately
       store.removeDiscoveredPeer(payload.peerId);
       // Reload both lists to ensure consistency
@@ -1017,17 +1062,17 @@ class App {
 
     eventManager.on('pairingFailed', (payload) => {
       if (this.pairingTimeout) clearTimeout(this.pairingTimeout);
-      store.addToast(`Pairing failed: ${payload.error}`, 'error');
+      store.addToast(t('toast.pairingFailed', { error: payload.error }), 'error');
       store.set('showPairingModal', false);
       store.set('activePairingSession', null);
     });
 
     eventManager.on('networkError', (error) => {
-      store.addToast(`Network error: ${error}`, 'error');
+      store.addToast(t('toast.networkError', { error }), 'error');
     });
 
     eventManager.on('clipboardSendFailed', (payload) => {
-      store.addToast(`Copy not synced: ${payload.reason}`, 'error');
+      store.addToast(t('toast.copyNotSynced', { reason: payload.reason }), 'error');
     });
 
     // Handle app minimized to tray (desktop only)
@@ -1038,7 +1083,7 @@ class App {
 
     // Handle clipboard synced from background (Android only)
     eventManager.on('clipboardSyncedFromBackground', (payload) => {
-      store.addToast(`Clipboard synced from ${payload.fromDevice}`, 'success');
+      store.addToast(t('clipboard.syncedFrom', { device: payload.fromDevice }), 'success');
     });
 
     // Handle vault status changes - load data when unlocked
@@ -1079,11 +1124,11 @@ class App {
       // Only show "Data loaded" toast if there was no pending share
       // (pendingShare toast is more informative)
       if (!store.get('pendingShare')) {
-        store.addToast('Data loaded successfully', 'success');
+        store.addToast(t('toast.dataLoaded'), 'success');
       }
     } catch (error) {
       console.error('Failed to load data after unlock:', error);
-      store.addToast('Failed to load some data', 'error');
+      store.addToast(t('toast.loadPartialFailed'), 'error');
       store.set('isLoading', false);
     }
   }
@@ -1099,7 +1144,7 @@ class App {
     console.log('Processing pending share after vault unlock');
 
     try {
-      store.addToast('Sharing with your devices...', 'info');
+      store.addToast(t('share.sharing'), 'info');
 
       const result = await commands.handleSharedContent(pendingShare);
 
@@ -1119,10 +1164,10 @@ class App {
       // For transient errors (network issues), keep it for potential retry
       if (errorMessage.includes('NoPeersAvailable')) {
         store.set('pendingShare', null);
-        store.addToast('No paired devices. Pair a device first.', 'error');
+        store.addToast(t('share.noPeers'), 'error');
       } else {
         // Keep pendingShare for potential retry, but notify user
-        store.addToast('Failed to share. Will retry when network is available.', 'error');
+        store.addToast(t('share.failedRetry'), 'error');
       }
     }
   }
@@ -1137,15 +1182,23 @@ class App {
         commands.getClipboardHistory(),
       ]);
 
+      const normalizedSettings = {
+        ...store.get('settings'),
+        ...settings,
+        language: settings.language || 'system',
+      };
       store.set('deviceInfo', deviceInfo);
-      store.set('settings', settings);
+      store.set('settings', normalizedSettings);
+      if (setLanguage(normalizedSettings.language)) {
+        this.render();
+      }
       store.set('vaultAuthMethod', await commands.getVaultAuthMethod().catch(() => null));
       store.set('pairedPeers', pairedPeers);
       store.set('discoveredPeers', discoveredPeers);
       store.set('clipboardHistory', clipboardHistory);
     } catch (error) {
       console.error('Failed to load initial data:', error);
-      store.addToast('Failed to load app data', 'error');
+      store.addToast(t('toast.loadDataFailed'), 'error');
     } finally {
       store.set('isLoading', false);
     }
@@ -1182,6 +1235,11 @@ class App {
     const view = store.get('currentView');
     const settings = store.get('settings');
 
+    if (setLanguage(settings.language || 'system')) {
+      this.render();
+      return;
+    }
+
     if (view === 'dashboard') {
       // Update the sync toggle card appearance
       const syncToggle = $('#dashboard-sync-toggle');
@@ -1195,7 +1253,7 @@ class App {
         }
         const statusText = syncToggle.querySelector('p.text-xs');
         if (statusText) {
-          statusText.textContent = syncEnabled ? 'On' : 'Off';
+          statusText.textContent = syncEnabled ? t('common.on') : t('common.off');
         }
       }
 
@@ -1205,8 +1263,8 @@ class App {
         const hideContent = settings.hide_clipboard_content;
         visibilityBtn.className = `flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}`;
         // Safe: icon() returns controlled SVG from Lucide library, not user input
-        visibilityBtn.innerHTML = `${icon(hideContent ? 'eye' : 'eyeOff', 12)}<span>${hideContent ? 'Hidden' : 'Visible'}</span>`;
-        visibilityBtn.title = hideContent ? 'Show content' : 'Hide content';
+        visibilityBtn.innerHTML = `${icon(hideContent ? 'eye' : 'eyeOff', 12)}<span>${hideContent ? t('dashboard.hidden') : t('dashboard.visible')}</span>`;
+        visibilityBtn.title = hideContent ? t('dashboard.showContent') : t('dashboard.hideContent');
       }
 
       // Update clipboard items content visibility (without re-rendering entire list)
@@ -1274,28 +1332,34 @@ class App {
       'position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;' +
       'background:rgba(10,10,11,0.85);border:2px dashed rgba(45,212,191,0.6);border-radius:12px;' +
       'color:rgba(255,255,255,0.85);font-size:15px;pointer-events:none;';
-    overlay.textContent = 'Drop to send to paired devices';
+    overlay.textContent = t('drop.overlay');
     document.body.appendChild(overlay);
 
     try {
       await getCurrentWebview().onDragDropEvent(async (event) => {
         const payload = event.payload;
         if (payload.type === 'enter' || payload.type === 'over') {
+          overlay.textContent = t('drop.overlay');
           overlay.style.display = 'flex';
           return;
         }
         overlay.style.display = 'none';
         if (payload.type !== 'drop' || payload.paths.length === 0) return;
         if (store.get('vaultStatus') !== 'Unlocked') {
-          store.addToast('Unlock the app to send files', 'error');
+          store.addToast(t('drop.unlockToSend'), 'error');
           return;
         }
         const count = payload.paths.length;
-        store.addToast(count === 1 ? 'Sending file…' : `Sending ${count} files…`, 'info');
+        store.addToast(
+          count === 1 ? t('drop.sendingSingle') : t('drop.sendingMultiple', { count, unit: formatFileGenUnit(count) }),
+          'info',
+        );
         try {
           const sent = await commands.sendFiles(payload.paths);
           store.addToast(
-            sent === count ? `Sent ${sent} file${sent === 1 ? '' : 's'}` : `Sent ${sent} of ${count} files`,
+            sent === count
+              ? t('drop.sentAll', { count: sent, unit: formatFileUnit(sent) })
+              : t('drop.sentPartial', { sent, total: count, unit: formatFileGenUnit(count) }),
             sent === count ? 'success' : 'error',
           );
         } catch (error) {
@@ -1349,7 +1413,7 @@ class App {
             <div class="inline-block mb-6">
               ${icon('loader', 48, 'text-teal-400')}
             </div>
-            <p class="text-white/50 text-sm font-medium tracking-wide">Loading Clipper...</p>
+            <p class="text-white/50 text-sm font-medium tracking-wide">${t('app.loading')}</p>
           </div>
         </div>
       `;
@@ -1388,9 +1452,9 @@ class App {
         <header class="relative z-10 px-4 py-1 pt-safe-top border-b" style="background: rgba(17, 17, 19, 0.8); backdrop-filter: blur(12px); border-color: rgba(255, 255, 255, 0.06);">
           <div class="flex items-center justify-between">
             <button class="flex items-center gap-3 hover:opacity-80 transition-opacity" data-nav="dashboard">
-              <img src="${logoDark}" alt="Clipper Logo" class="w-12 h-12" />
+              <img src="${logoDark}" alt="${t('app.logoAlt')}" class="w-12 h-12" />
               <div class="text-left">
-                <h1 class="font-display font-semibold text-white text-sm tracking-tight">Clipper</h1>
+                <h1 class="font-display font-semibold text-white text-sm tracking-tight">${t('app.name')}</h1>
                 <p class="text-xs text-white/40">${state.settings.device_name}</p>
               </div>
             </button>
@@ -1398,7 +1462,7 @@ class App {
             ${
               store.get('vaultAuthMethod') === 'device'
                 ? ''
-                : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="Lock window">
+                : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="${t('header.lockWindow')}">
               ${icon('lock', 16)}
             </button>`
             }
@@ -1413,9 +1477,9 @@ class App {
         <!-- Bottom Navigation -->
         <nav class="relative z-10 pb-safe-bottom" style="background: rgba(17, 17, 19, 0.9); backdrop-filter: blur(12px); border-top: 1px solid rgba(255, 255, 255, 0.06);">
           <div class="flex justify-around py-2">
-            ${this.renderNavItem('dashboard', 'home', 'Home')}
-            ${this.renderNavItem('peers', 'users', 'Devices')}
-            ${this.renderNavItem('settings', 'settings', 'Settings')}
+            ${this.renderNavItem('dashboard', 'home', t('nav.home'))}
+            ${this.renderNavItem('peers', 'users', t('nav.devices'))}
+            ${this.renderNavItem('settings', 'settings', t('nav.settings'))}
           </div>
         </nav>
 
@@ -1490,8 +1554,8 @@ class App {
                   ${icon(syncEnabled ? 'refreshCw' : 'wifiOff', 18)}
                 </div>
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-white">Auto Sync</p>
-                  <p class="text-xs text-white/40">${syncEnabled ? 'On' : 'Off'}</p>
+                  <p class="text-sm font-medium text-white">${t('dashboard.autoSync')}</p>
+                  <p class="text-xs text-white/40">${syncEnabled ? t('common.on') : t('common.off')}</p>
                 </div>
               </div>
             </button>
@@ -1502,8 +1566,8 @@ class App {
                   ${icon('monitor', 18)}
                 </div>
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-white">Devices</p>
-                  <p id="paired-count" class="text-xs text-white/40">${pairedCount} paired</p>
+                  <p class="text-sm font-medium text-white">${t('dashboard.devices')}</p>
+                  <p id="paired-count" class="text-xs text-white/40">${t('dashboard.pairedCount', { count: pairedCount, unit: formatPairedUnit(pairedCount) })}</p>
                 </div>
                 <div class="text-white/30">
                   ${icon('chevronRight', 16)}
@@ -1514,15 +1578,15 @@ class App {
 
           <!-- Clipboard History Header -->
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Clipboard History <span id="clipboard-count" class="text-white/30 font-normal">(${historyCount})</span></h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('dashboard.clipboardHistory')} <span id="clipboard-count" class="text-white/30 font-normal">(${historyCount})</span></h2>
             <div class="flex items-center gap-1.5 flex-shrink-0">
-              <button id="btn-toggle-visibility" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}" title="${hideContent ? 'Show content' : 'Hide content'}">
+              <button id="btn-toggle-visibility" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}" title="${hideContent ? t('dashboard.showContent') : t('dashboard.hideContent')}">
                 ${icon(hideContent ? 'eye' : 'eyeOff', 12)}
-                <span>${hideContent ? 'Hidden' : 'Visible'}</span>
+                <span>${hideContent ? t('dashboard.hidden') : t('dashboard.visible')}</span>
               </button>
               <button id="btn-clear-history" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-red-500/10 text-red-400/80 border border-red-500/20 hover:bg-red-500/20 hover:text-red-400 transition-all">
                 ${icon('trash', 12)}
-                <span>Clear</span>
+                <span>${t('common.clear')}</span>
               </button>
             </div>
           </div>
@@ -1551,11 +1615,11 @@ class App {
             <div class="icon-container-green" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('link', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Paired Devices</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.pairedDevices')}</h2>
             <span class="text-xs text-white/30 ml-auto">${pairedPeers.length}</span>
           </div>
           <div id="paired-peers" class="space-y-2">
-            ${pairedPeers.length > 0 ? pairedPeers.map((peer) => this.renderPairedPeer(peer)).join('') : this.renderEmptyState('No paired devices', 'Pair with a device below')}
+            ${pairedPeers.length > 0 ? pairedPeers.map((peer) => this.renderPairedPeer(peer)).join('') : this.renderEmptyState(t('peers.noPairedTitle'), t('peers.noPairedSubtitle'))}
           </div>
         </div>
 
@@ -1565,15 +1629,15 @@ class App {
             <div class="icon-container-orange" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('wifi', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Discovered Devices</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.discoveredDevices')}</h2>
             <span class="text-xs text-white/30 ml-auto mr-2">${discoveredPeers.length}</span>
-            <button id="btn-refresh-peers" class="p-1.5 rounded-lg text-white/40 hover:text-teal-400 hover:bg-teal-500/10 transition-all" title="Refresh">
+            <button id="btn-refresh-peers" class="p-1.5 rounded-lg text-white/40 hover:text-teal-400 hover:bg-teal-500/10 transition-all" title="${t('common.refresh')}">
               ${icon('refreshCw', 14)}
             </button>
           </div>
-          ${discoveredPeers.length > 0 ? `<p class="text-xs text-white/40 mb-2">Keep the app open on both devices to pair</p>` : ''}
+          ${discoveredPeers.length > 0 ? `<p class="text-xs text-white/40 mb-2">${t('peers.keepOpenHint')}</p>` : ''}
           <div id="discovered-peers" class="space-y-2">
-            ${discoveredPeers.length > 0 ? discoveredPeers.map((peer) => this.renderDiscoveredPeer(peer)).join('') : this.renderEmptyState('No devices found', 'Searching on local network...')}
+            ${discoveredPeers.length > 0 ? discoveredPeers.map((peer) => this.renderDiscoveredPeer(peer)).join('') : this.renderEmptyState(t('peers.noDevicesTitle'), t('peers.noDevicesSubtitle'))}
           </div>
         </div>
       </div>
@@ -1592,7 +1656,7 @@ class App {
             <div class="icon-container-purple" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('monitor', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Device</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.device')}</h2>
           </div>
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -1603,11 +1667,11 @@ class App {
                 <input
                   id="device-name-input"
                   type="text"
-                  value="${settings.device_name}"
+                  value="${escapeHtml(settings.device_name)}"
                   class="input w-full font-semibold text-white font-display"
                   style="padding: 0.5rem 0.75rem;"
                 />
-                <p class="text-xs text-white/30 mt-1 font-mono tracking-wider">${deviceInfo?.device_id?.slice(0, 16) || 'Unknown'}...</p>
+                <p class="text-xs text-white/30 mt-1 font-mono tracking-wider">${deviceInfo?.device_id?.slice(0, 16) || t('common.unknown')}...</p>
               </div>
             </div>
           </div>
@@ -1619,22 +1683,22 @@ class App {
             <div class="icon-container-blue" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('history', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">History</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.history')}</h2>
           </div>
           <div class="card overflow-hidden">
             <div class="flex items-center justify-between p-4">
-              <span class="text-sm text-white/70">History limit</span>
+              <span class="text-sm text-white/70">${t('settings.historyLimit')}</span>
               <select id="history-limit-select" class="select">
-                <option value="25" ${settings.clipboard_history_limit === 25 ? 'selected' : ''}>25 items</option>
-                <option value="50" ${settings.clipboard_history_limit === 50 ? 'selected' : ''}>50 items</option>
-                <option value="100" ${settings.clipboard_history_limit === 100 ? 'selected' : ''}>100 items</option>
+                <option value="25" ${settings.clipboard_history_limit === 25 ? 'selected' : ''}>25 ${formatItemUnit(25)}</option>
+                <option value="50" ${settings.clipboard_history_limit === 50 ? 'selected' : ''}>50 ${formatItemUnit(50)}</option>
+                <option value="100" ${settings.clipboard_history_limit === 100 ? 'selected' : ''}>100 ${formatItemUnit(100)}</option>
               </select>
             </div>
             <div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Keep clipboard history</span>
-                <span class="text-xs text-white/40">Save history in encrypted vault</span>
+                <span class="text-sm text-white/70 block">${t('settings.keepHistory')}</span>
+                <span class="text-xs text-white/40">${t('settings.keepHistoryHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1652,7 +1716,7 @@ class App {
             <div class="icon-container-teal" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('lock', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">Security</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.security')}</h2>
           </div>
           <div class="card overflow-hidden">
             ${
@@ -1660,23 +1724,23 @@ class App {
                 ? ''
                 : `<div class="flex items-center justify-between p-4">
               <div>
-                <span class="text-sm text-white/70 block">Lock window</span>
-                <span class="text-xs text-white/40">Ask for the PIN after inactivity. Sync keeps running</span>
+                <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
+                <span class="text-xs text-white/40">${t('settings.lockWindowHint')}</span>
               </div>
               <select id="auto-lock-select" class="select">
-                <option value="0" ${settings.auto_lock_minutes === 0 ? 'selected' : ''}>Never</option>
-                <option value="1" ${settings.auto_lock_minutes === 1 ? 'selected' : ''}>1 minute</option>
-                <option value="5" ${settings.auto_lock_minutes === 5 ? 'selected' : ''}>5 minutes</option>
-                <option value="15" ${settings.auto_lock_minutes === 15 ? 'selected' : ''}>15 minutes</option>
-                <option value="30" ${settings.auto_lock_minutes === 30 ? 'selected' : ''}>30 minutes</option>
-                <option value="60" ${settings.auto_lock_minutes === 60 ? 'selected' : ''}>1 hour</option>
+                <option value="0" ${settings.auto_lock_minutes === 0 ? 'selected' : ''}>${t('settings.autoLock.never')}</option>
+                <option value="1" ${settings.auto_lock_minutes === 1 ? 'selected' : ''}>1 ${formatMinuteUnit(1)}</option>
+                <option value="5" ${settings.auto_lock_minutes === 5 ? 'selected' : ''}>5 ${formatMinuteUnit(5)}</option>
+                <option value="15" ${settings.auto_lock_minutes === 15 ? 'selected' : ''}>15 ${formatMinuteUnit(15)}</option>
+                <option value="30" ${settings.auto_lock_minutes === 30 ? 'selected' : ''}>30 ${formatMinuteUnit(30)}</option>
+                <option value="60" ${settings.auto_lock_minutes === 60 ? 'selected' : ''}>${t('settings.autoLock.oneHour')}</option>
               </select>
             </div>
             <div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Unlock at startup</span>
-                <span class="text-xs text-white/40">Start syncing without the PIN. The key is kept in the ${isAndroid() ? 'Android Keystore' : 'system keychain'}</span>
+                <span class="text-sm text-white/70 block">${t('settings.unlockAtStartup')}</span>
+                <span class="text-xs text-white/40">${t('settings.unlockAtStartupHint', { storage: isAndroid() ? t('security.androidKeystore') : t('security.systemKeychain') })}</span>
               </div>
               <input
                 type="checkbox"
@@ -1689,8 +1753,8 @@ class App {
             }
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Skip passwords</span>
-                <span class="text-xs text-white/40">Don't sync content marked secret by password managers</span>
+                <span class="text-sm text-white/70 block">${t('settings.skipPasswords')}</span>
+                <span class="text-xs text-white/40">${t('settings.skipPasswordsHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1702,8 +1766,8 @@ class App {
             <div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Sync clipboard clearing</span>
-                <span class="text-xs text-white/40">Clear paired devices when this clipboard is cleared</span>
+                <span class="text-sm text-white/70 block">${t('settings.syncClear')}</span>
+                <span class="text-xs text-white/40">${t('settings.syncClearHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1715,8 +1779,8 @@ class App {
             <div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Sync images</span>
-                <span class="text-xs text-white/40">Screenshots and copied pictures, up to 12 MB</span>
+                <span class="text-sm text-white/70 block">${t('settings.syncImages')}</span>
+                <span class="text-xs text-white/40">${t('settings.syncImagesHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1728,13 +1792,13 @@ class App {
             <div class="divider"></div>
             <div class="flex items-center justify-between p-4 gap-4">
               <div>
-                <span class="text-sm text-white/70 block">Image compression</span>
-                <span class="text-xs text-white/40">Shrink large images before sending</span>
+                <span class="text-sm text-white/70 block">${t('settings.imageCompression')}</span>
+                <span class="text-xs text-white/40">${t('settings.imageCompressionHint')}</span>
               </div>
               <select id="image-compression-select" class="select">
-                <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>Original</option>
-                <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>Balanced</option>
-                <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>Smallest</option>
+                <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>${t('settings.imageCompression.off')}</option>
+                <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>${t('settings.imageCompression.balanced')}</option>
+                <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>${t('settings.imageCompression.strong')}</option>
               </select>
             </div>
             ${
@@ -1742,8 +1806,8 @@ class App {
                 ? `<div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Send new screenshots</span>
-                <span class="text-xs text-white/40">Each new screenshot is saved as a file on paired computers</span>
+                <span class="text-sm text-white/70 block">${t('settings.sendScreenshots')}</span>
+                <span class="text-xs text-white/40">${t('settings.sendScreenshotsHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1755,8 +1819,8 @@ class App {
             <div class="divider"></div>
             <div class="flex items-center justify-between p-4 gap-4">
               <div>
-                <span class="text-sm text-white/70 block">Screenshot folder</span>
-                <span class="text-xs text-white/40">Where this phone saves screenshots</span>
+                <span class="text-sm text-white/70 block">${t('settings.screenshotFolder')}</span>
+                <span class="text-xs text-white/40">${t('settings.screenshotFolderHint')}</span>
               </div>
               <select id="screenshots-folder-select" class="select max-w-[55%]">
                 ${this.mediaFolderOptions(settings.screenshots_folder)}
@@ -1767,10 +1831,8 @@ class App {
             <div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Accept files</span>
-                <span class="text-xs text-white/40">Save files and screenshots that paired devices send${
-                  isDesktop() ? '. Drop files on this window to send them' : ''
-                }</span>
+                <span class="text-sm text-white/70 block">${t('settings.acceptFiles')}</span>
+                <span class="text-xs text-white/40">${isDesktop() ? t('settings.acceptFilesHintDesktop') : t('settings.acceptFilesHint')}</span>
               </div>
               <input
                 type="checkbox"
@@ -1781,11 +1843,9 @@ class App {
             </label>
             <div class="divider"></div>
             <div class="p-4">
-              <span class="text-sm text-white/70 block">Folder for received files</span>
+              <span class="text-sm text-white/70 block">${t('settings.receivedFilesDir')}</span>
               <span class="text-xs text-white/40 block mb-2">${
-                isDesktop()
-                  ? 'A folder path. Empty means the Desktop'
-                  : 'A folder inside Downloads. Empty means "Clipper"'
+                isDesktop() ? t('settings.receivedFilesDirHintDesktop') : t('settings.receivedFilesDirHintMobile')
               }</span>
               <input
                 id="received-files-input"
@@ -1799,8 +1859,8 @@ class App {
               isDesktop()
                 ? `<div class="divider"></div>
             <div class="p-4">
-              <span class="text-sm text-white/70 block">Ignored apps</span>
-              <span class="text-xs text-white/40 block mb-2">Bundle IDs, one per line. Copies from these apps are never synced</span>
+              <span class="text-sm text-white/70 block">${t('settings.ignoredApps')}</span>
+              <span class="text-xs text-white/40 block mb-2">${t('settings.ignoredAppsHint')}</span>
               <textarea id="ignored-apps-input" rows="4" class="input w-full font-mono text-xs">${escapeHtml(
                 (settings.ignored_apps ?? []).join('\n'),
               )}</textarea>
@@ -1810,32 +1870,44 @@ class App {
           </div>
         </div>
 
-        ${
-          isDesktop()
-            ? `<!-- System (desktop only) -->
+        <!-- System -->
         <div class="mb-6">
           <div class="flex items-center gap-2 mb-3">
             <div class="icon-container-purple" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('settings', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">System</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.system')}</h2>
           </div>
           <div class="card overflow-hidden">
+            <div class="flex items-center justify-between p-4 gap-4">
+              <div>
+                <span class="text-sm text-white/70 block">${t('settings.language')}</span>
+                <span class="text-xs text-white/40">${t('settings.languageHint')}</span>
+              </div>
+              <select id="language-select" class="select">
+                <option value="system" ${(settings.language || 'system') === 'system' ? 'selected' : ''}>${t('settings.language.system')}</option>
+                <option value="en" ${settings.language === 'en' ? 'selected' : ''}>${t('settings.language.en')}</option>
+                <option value="ru" ${settings.language === 'ru' ? 'selected' : ''}>${t('settings.language.ru')}</option>
+              </select>
+            </div>
+            ${
+              isDesktop()
+                ? `<div class="divider"></div>
             <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
               <div>
-                <span class="text-sm text-white/70 block">Launch at login</span>
-                <span class="text-xs text-white/40">Start Clipper on system startup</span>
+                <span class="text-sm text-white/70 block">${t('settings.launchAtLogin')}</span>
+                <span class="text-xs text-white/40">${t('settings.launchAtLoginHint')}</span>
               </div>
               <input
                 type="checkbox"
                 id="autostart-toggle"
                 class="checkbox"
               />
-            </label>
+            </label>`
+                : ''
+            }
           </div>
-        </div>`
-            : ''
-        }
+        </div>
 
         <!-- About -->
         <div>
@@ -1843,7 +1915,7 @@ class App {
             <div class="icon-container-orange" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('clipboard', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">About</h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.about')}</h2>
           </div>
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -1851,8 +1923,8 @@ class App {
                 ${icon('clipboard', 20, 'text-white')}
               </div>
               <div>
-                <p class="text-sm font-semibold text-white">Clipper <span class="text-white/40 font-normal">v${store.get('appVersion') || '?'}</span></p>
-                <p class="text-xs text-white/40">Cross-platform P2P clipboard sharing</p>
+                <p class="text-sm font-semibold text-white">${t('app.name')} <span class="text-white/40 font-normal">v${store.get('appVersion') || '?'}</span></p>
+                <p class="text-xs text-white/40">${t('settings.aboutTagline')}</p>
               </div>
             </div>
           </div>
@@ -1868,14 +1940,16 @@ class App {
   private renderLockScreen(): string {
     const settings = store.get('settings');
     const showResetConfirmation = store.get('showResetConfirmation');
-    const deviceName = settings.device_name || 'Your Device';
+    const deviceName = settings.device_name || t('lock.yourDevice');
     const authMethod = store.get('vaultAuthMethod');
     const secretStorageStatus = store.get('secretStorageStatus');
 
     // Determine if we should use secure storage unlock
     const useSecureStorage = authMethod === 'secure_storage' || authMethod === 'device';
     const methodLabel =
-      authMethod === 'device' ? 'device key' : this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+      authMethod === 'device'
+        ? t('security.deviceKey')
+        : this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
 
     // Render the appropriate unlock content based on auth method
     const unlockContent = useSecureStorage
@@ -1884,8 +1958,8 @@ class App {
           <div class="w-full max-w-xs mb-6 text-center">
             <p class="text-sm text-white/60 mb-4">${
               authMethod === 'device'
-                ? 'Could not unlock automatically: the key in secure storage was not available.'
-                : `Tap to unlock with ${escapeHtml(methodLabel)}`
+                ? t('lock.deviceKeyUnavailable')
+                : t('lock.tapToUnlock', { method: escapeHtml(methodLabel) })
             }</p>
             <p id="lock-error" class="text-red-400 text-xs text-center hidden"></p>
           </div>
@@ -1893,13 +1967,13 @@ class App {
           <!-- Unlock Button -->
           <button id="btn-unlock-secure" class="btn-primary w-full max-w-xs mb-4">
             ${icon('shield', 18)}
-            <span>Unlock with ${escapeHtml(methodLabel)}</span>
+            <span>${t('lock.unlockWith', { method: escapeHtml(methodLabel) })}</span>
           </button>
         `
       : `
           <!-- PIN Input -->
           <div class="w-full max-w-xs mb-6">
-            <label class="block text-sm text-white/60 mb-2 text-center">Enter your PIN to unlock</label>
+            <label class="block text-sm text-white/60 mb-2 text-center">${t('lock.enterPin')}</label>
             <div class="relative">
               <input
                 type="password"
@@ -1919,7 +1993,7 @@ class App {
           <!-- Unlock Button -->
           <button id="btn-unlock" class="btn-primary w-full max-w-xs mb-4">
             ${icon('unlock', 18)}
-            <span>Unlock</span>
+            <span>${t('lock.unlock')}</span>
           </button>
         `;
 
@@ -1936,7 +2010,7 @@ class App {
             <div class="w-20 h-20 rounded-2xl mx-auto mb-4 flex items-center justify-center glow-teal" style="background: linear-gradient(135deg, rgba(20, 184, 166, 0.2) 0%, rgba(13, 148, 136, 0.1) 100%); border: 1px solid rgba(20, 184, 166, 0.3);">
               ${icon('lock', 36, 'text-teal-400')}
             </div>
-            <h1 class="text-xl font-semibold text-white mb-1 font-display">Welcome back</h1>
+            <h1 class="text-xl font-semibold text-white mb-1 font-display">${t('lock.welcomeBack')}</h1>
             <p class="text-white/50 text-sm">${escapeHtml(deviceName)}</p>
           </div>
 
@@ -1944,7 +2018,7 @@ class App {
 
           <!-- Forgot PIN / Can't Unlock Link -->
           <button id="btn-forgot-pin" class="text-white/40 hover:text-white/60 text-sm transition-colors">
-            ${useSecureStorage ? "Can't unlock?" : 'Forgot PIN?'}
+            ${useSecureStorage ? t('lock.cantUnlock') : t('lock.forgotPin')}
           </button>
         </div>
 
@@ -1977,22 +2051,22 @@ class App {
             ${icon('alertTriangle', 36, 'text-amber-400')}
           </div>
 
-          <h1 class="text-xl font-semibold text-white mb-2 font-display text-center">Security Upgrade Required</h1>
+          <h1 class="text-xl font-semibold text-white mb-2 font-display text-center">${t('migration.title')}</h1>
           <p class="text-white/50 text-sm text-center mb-6 max-w-xs">
-            Clipper now uses stronger security for desktop. Your vault needs to be reset to continue.
+            ${t('migration.description')}
           </p>
 
           <!-- What You'll Need To Do -->
           <div class="card p-4 mb-6 w-full max-w-xs">
-            <p class="text-xs text-white/40 uppercase tracking-wide mb-3">What you'll need to do</p>
+            <p class="text-xs text-white/40 uppercase tracking-wide mb-3">${t('migration.stepsLabel')}</p>
             <ul class="space-y-2 text-sm text-white/70">
               <li class="flex items-center gap-2">
                 ${icon('key', 14, 'text-teal-400')}
-                <span>Set up a new PIN</span>
+                <span>${t('migration.stepPin')}</span>
               </li>
               <li class="flex items-center gap-2">
                 ${icon('users', 14, 'text-teal-400')}
-                <span>Re-pair your devices</span>
+                <span>${t('migration.stepRepair')}</span>
               </li>
             </ul>
           </div>
@@ -2000,11 +2074,11 @@ class App {
           <!-- Reset Button -->
           <button id="btn-migration-reset" class="btn-primary w-full max-w-xs">
             ${icon('refreshCw', 18)}
-            <span>Reset & Upgrade</span>
+            <span>${t('migration.resetAndUpgrade')}</span>
           </button>
 
           <p class="text-white/30 text-xs text-center mt-4 max-w-xs">
-            This will delete your paired devices and clipboard history. Your data on other devices is not affected.
+            ${t('migration.footer')}
           </p>
         </div>
 
@@ -2049,31 +2123,31 @@ class App {
             )
             .join('')}
         </div>
-        <span class="text-xs text-white/40 ml-2">Step ${stepNumber} of ${totalSteps}</span>
+        <span class="text-xs text-white/40 ml-2">${t('onboarding.stepOf', { step: stepNumber, total: totalSteps })}</span>
       </div>
     `;
 
     let stepContent = '';
 
     if (step === 'device-name') {
-      const savedDeviceName = store.get('onboardingDeviceName') || 'My Device';
+      const savedDeviceName = store.get('onboardingDeviceName') || t('onboarding.defaultDeviceName');
       stepContent = `
         <div class="text-center mb-6">
           <div class="w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center glow-teal" style="background: linear-gradient(135deg, rgba(20, 184, 166, 0.2) 0%, rgba(13, 148, 136, 0.1) 100%); border: 1px solid rgba(20, 184, 166, 0.3);">
             ${icon('monitor', 28, 'text-teal-400')}
           </div>
-          <h2 class="text-xl font-semibold text-white mb-2 font-display">Name Your Device</h2>
-          <p class="text-white/50 text-sm">This name will be visible to other devices on your network</p>
+          <h2 class="text-xl font-semibold text-white mb-2 font-display">${t('onboarding.nameTitle')}</h2>
+          <p class="text-white/50 text-sm">${t('onboarding.nameSubtitle')}</p>
         </div>
 
         <div class="mb-6">
-          <label class="block text-sm text-white/60 mb-2">Device Name</label>
+          <label class="block text-sm text-white/60 mb-2">${t('onboarding.deviceNameLabel')}</label>
           <input
             type="text"
             id="onboarding-device-name"
             value="${escapeHtml(savedDeviceName)}"
             maxlength="50"
-            placeholder="e.g., My MacBook"
+            placeholder="${t('onboarding.deviceNamePlaceholder')}"
             class="w-full px-4 py-3 rounded-xl text-white"
             style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); outline: none;"
           />
@@ -2082,7 +2156,7 @@ class App {
 
         <button id="btn-onboarding-step1-continue" class="btn-primary w-full">
           ${icon('arrowRight', 18)}
-          <span>Continue</span>
+          <span>${t('common.continue')}</span>
         </button>
       `;
     } else if (step === 'auth-choice') {
@@ -2092,8 +2166,8 @@ class App {
           <div class="w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center glow-teal" style="background: linear-gradient(135deg, rgba(20, 184, 166, 0.2) 0%, rgba(13, 148, 136, 0.1) 100%); border: 1px solid rgba(20, 184, 166, 0.3);">
             ${icon('shield', 28, 'text-teal-400')}
           </div>
-          <h2 class="text-xl font-semibold text-white mb-2 font-display">Choose Security Method</h2>
-          <p class="text-white/50 text-sm">How would you like to protect your vault?</p>
+          <h2 class="text-xl font-semibold text-white mb-2 font-display">${t('onboarding.authTitle')}</h2>
+          <p class="text-white/50 text-sm">${t('onboarding.authSubtitle')}</p>
         </div>
 
         <div class="space-y-3 mb-6">
@@ -2106,9 +2180,9 @@ class App {
               <div class="flex-1">
                 <div class="flex items-center gap-2 mb-1">
                   <span class="font-medium text-white">${escapeHtml(methodLabel)}</span>
-                  <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-teal-400/20 text-teal-400">Recommended</span>
+                  <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-teal-400/20 text-teal-400">${t('onboarding.recommended')}</span>
                 </div>
-                <p class="text-white/50 text-xs">Uses your device's built-in security. No PIN to remember.</p>
+                <p class="text-white/50 text-xs">${t('onboarding.authSecureDesc')}</p>
               </div>
             </div>
           </button>
@@ -2120,8 +2194,8 @@ class App {
                 ${icon('key', 20, 'text-white/60')}
               </div>
               <div class="flex-1">
-                <span class="font-medium text-white block mb-1">PIN Code</span>
-                <p class="text-white/50 text-xs">Create a 4-8 digit PIN to unlock your vault.</p>
+                <span class="font-medium text-white block mb-1">${t('onboarding.authPinTitle')}</span>
+                <p class="text-white/50 text-xs">${t('onboarding.authPinDesc')}</p>
               </div>
             </div>
           </button>
@@ -2131,7 +2205,7 @@ class App {
 
         <button id="btn-onboarding-auth-back" class="btn-secondary w-full">
           ${icon('arrowLeft', 18)}
-          <span>Back</span>
+          <span>${t('common.back')}</span>
         </button>
       `;
     } else if (step === 'pin-setup') {
@@ -2140,13 +2214,13 @@ class App {
           <div class="w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center" style="background: linear-gradient(135deg, rgba(20, 184, 166, 0.2) 0%, rgba(13, 148, 136, 0.1) 100%); border: 1px solid rgba(20, 184, 166, 0.3);">
             ${icon('key', 28, 'text-teal-400')}
           </div>
-          <h2 class="text-xl font-semibold text-white mb-2 font-display">Create Your PIN</h2>
-          <p class="text-white/50 text-sm">Choose a 4-8 digit PIN to secure your vault</p>
+          <h2 class="text-xl font-semibold text-white mb-2 font-display">${t('onboarding.pinTitle')}</h2>
+          <p class="text-white/50 text-sm">${t('onboarding.pinSubtitle')}</p>
         </div>
 
         <div class="space-y-4 mb-6">
           <div>
-            <label class="block text-sm text-white/60 mb-2">Enter PIN</label>
+            <label class="block text-sm text-white/60 mb-2">${t('onboarding.enterPin')}</label>
             <input
               type="password"
               id="onboarding-pin"
@@ -2160,7 +2234,7 @@ class App {
             />
           </div>
           <div>
-            <label class="block text-sm text-white/60 mb-2">Confirm PIN</label>
+            <label class="block text-sm text-white/60 mb-2">${t('onboarding.confirmPin')}</label>
             <input
               type="password"
               id="onboarding-pin-confirm"
@@ -2179,11 +2253,11 @@ class App {
         <div class="space-y-3">
           <button id="btn-onboarding-complete" class="btn-primary w-full">
             ${icon('check', 18)}
-            <span>Complete Setup</span>
+            <span>${t('onboarding.completeSetup')}</span>
           </button>
           <button id="btn-onboarding-step2-back" class="btn-secondary w-full">
             ${icon('arrowLeft', 18)}
-            <span>Back</span>
+            <span>${t('common.back')}</span>
           </button>
         </div>
       `;
@@ -2200,8 +2274,8 @@ class App {
           <div class="w-full max-w-sm">
             <!-- Logo -->
             <div class="text-center mb-6">
-              <img src="${logoDark}" alt="Clipper Logo" class="w-16 h-16 mx-auto mb-2" />
-              <h1 class="text-lg font-semibold text-white tracking-tight font-display">Welcome to Clipper</h1>
+              <img src="${logoDark}" alt="${t('app.logoAlt')}" class="w-16 h-16 mx-auto mb-2" />
+              <h1 class="text-lg font-semibold text-white tracking-tight font-display">${t('onboarding.welcome')}</h1>
             </div>
 
             ${progressIndicator}
@@ -2231,34 +2305,34 @@ class App {
               ${icon('alertTriangle', 28, 'text-red-400')}
             </div>
 
-            <h2 class="text-xl font-semibold text-white mb-2 font-display">Reset Vault?</h2>
-            <p class="text-white/50 text-sm mb-4">This will permanently delete all your data:</p>
+            <h2 class="text-xl font-semibold text-white mb-2 font-display">${t('reset.title')}</h2>
+            <p class="text-white/50 text-sm mb-4">${t('reset.description')}</p>
 
             <!-- Warning List -->
             <div class="text-left mb-6 p-3 rounded-xl" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2);">
               <ul class="text-sm text-red-300/80 space-y-1">
                 <li class="flex items-center gap-2">
                   ${icon('x', 14, 'text-red-400')}
-                  <span>Paired devices will be unpaired</span>
+                  <span>${t('reset.itemUnpaired')}</span>
                 </li>
                 <li class="flex items-center gap-2">
                   ${icon('x', 14, 'text-red-400')}
-                  <span>Clipboard history will be erased</span>
+                  <span>${t('reset.itemHistory')}</span>
                 </li>
                 <li class="flex items-center gap-2">
                   ${icon('x', 14, 'text-red-400')}
-                  <span>Encryption keys will be destroyed</span>
+                  <span>${t('reset.itemKeys')}</span>
                 </li>
               </ul>
             </div>
 
             <!-- Confirmation Input -->
             <div class="mb-6">
-              <label class="block text-sm text-white/60 mb-2">Type <span class="font-mono font-bold text-red-400">RESET</span> to confirm</label>
+              <label class="block text-sm text-white/60 mb-2">${t('reset.typeToConfirm', { token: '<span class="font-mono font-bold text-red-400">RESET</span>' })}</label>
               <input
                 type="text"
                 id="reset-confirmation-input"
-                placeholder="Type RESET here"
+                placeholder="${t('reset.placeholder')}"
                 autocomplete="off"
                 autocapitalize="characters"
                 class="w-full px-4 py-3 rounded-xl text-center text-white font-mono uppercase"
@@ -2271,11 +2345,11 @@ class App {
             <div class="space-y-3">
               <button id="btn-reset-confirm" class="btn-danger w-full">
                 ${icon('trash', 18)}
-                <span>Reset Everything</span>
+                <span>${t('reset.confirm')}</span>
               </button>
               <button id="btn-reset-cancel" class="btn-secondary w-full">
                 ${icon('arrowLeft', 18)}
-                <span>Cancel</span>
+                <span>${t('common.cancel')}</span>
               </button>
             </div>
           </div>
@@ -2298,18 +2372,18 @@ class App {
               ${icon('trash', 22, 'text-red-400')}
             </div>
 
-            <h2 class="text-lg font-semibold text-white mb-1 font-display">Clear History?</h2>
+            <h2 class="text-lg font-semibold text-white mb-1 font-display">${t('clearHistory.title')}</h2>
             <p class="text-white/50 text-sm mb-5">
-              This will delete ${count} clipboard ${count === 1 ? 'item' : 'items'}. This action cannot be undone.
+              ${t('clearHistory.body', { count, unit: formatItemUnit(count) })}
             </p>
 
             <!-- Buttons -->
             <div class="flex gap-3">
               <button id="btn-cancel-clear-history" class="btn-secondary flex-1 py-2.5">
-                Cancel
+                ${t('common.cancel')}
               </button>
               <button id="btn-confirm-clear-history" class="flex-1 py-2.5 rounded-full font-medium text-sm bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 transition-all">
-                Clear All
+                ${t('clearHistory.confirm')}
               </button>
             </div>
           </div>
@@ -2336,7 +2410,7 @@ class App {
             <div class="flex items-center gap-2 mt-2">
               <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${isLocal ? 'bg-teal-500/10 text-teal-400' : 'bg-orange-500/10 text-orange-400'}">
                 ${isLocal ? icon('monitor', 10) : icon('download', 10)}
-                ${isLocal ? 'Local' : escapeHtml(item.origin_device_name)}
+                ${isLocal ? t('clipboard.local') : escapeHtml(item.origin_device_name)}
               </span>
               <span class="text-xs text-white/30 font-mono">${formatTime(item.timestamp)}</span>
             </div>
@@ -2344,7 +2418,7 @@ class App {
           <button
             data-copy="${item.id}"
             class="copy-btn p-2 rounded-lg text-white/30 hover:text-teal-400 hover:bg-teal-500/10 transition-all flex-shrink-0"
-            title="Copy to clipboard"
+            title="${t('clipboard.copyTooltip')}"
           >
             ${icon('copy', 16)}
           </button>
@@ -2364,13 +2438,13 @@ class App {
           </div>
           <div>
             <p class="text-sm font-medium text-white">${safeName}</p>
-            <p class="text-xs text-white/40">Paired device</p>
+            <p class="text-xs text-white/40">${t('peers.pairedLabel')}</p>
           </div>
         </div>
         <button
           data-unpair="${peer.peer_id}"
           class="p-2 rounded-lg text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-all"
-          title="Unpair device"
+          title="${t('peers.unpairTooltip')}"
         >
           ${icon('unlink', 16)}
         </button>
@@ -2379,7 +2453,7 @@ class App {
   }
 
   private renderDiscoveredPeer(peer: DiscoveredPeer): string {
-    const safeName = peer.device_name ? escapeHtml(peer.device_name) : 'Unknown Device';
+    const safeName = peer.device_name ? escapeHtml(peer.device_name) : t('peers.unknownDevice');
     return `
       <div class="card p-3 flex items-center justify-between">
         <div class="flex items-center gap-3">
@@ -2388,14 +2462,14 @@ class App {
           </div>
           <div>
             <p class="text-sm font-medium text-white">${safeName}</p>
-            <p class="text-xs text-white/40">Discovered ${formatTime(peer.discovered_at)}</p>
+            <p class="text-xs text-white/40">${t('peers.discoveredTime', { time: formatTime(peer.discovered_at) })}</p>
           </div>
         </div>
         <button
           data-pair="${peer.peer_id}"
           class="btn-primary text-xs px-4 py-1.5"
         >
-          Pair
+          ${t('common.pair')}
         </button>
       </div>
     `;
@@ -2421,7 +2495,7 @@ class App {
           <kbd class="shortcut-kbd">Shift</kbd>
           <span class="text-white/20">+</span>
           <kbd class="shortcut-kbd">D</kbd>
-          <span class="ml-1.5">to open from anywhere</span>
+          <span class="ml-1.5">${t('dashboard.shortcutHint')}</span>
         </p>`
       : '';
 
@@ -2430,8 +2504,8 @@ class App {
         <div class="empty-state-icon">
           ${icon('clipboard', 28, 'text-white/25')}
         </div>
-        <p class="text-white/60 text-sm font-semibold tracking-tight">No clipboard items yet</p>
-        <p class="text-white/35 text-xs mt-1.5">Copy something to get started</p>
+        <p class="text-white/60 text-sm font-semibold tracking-tight">${t('dashboard.emptyTitle')}</p>
+        <p class="text-white/35 text-xs mt-1.5">${t('dashboard.emptySubtitle')}</p>
         ${shortcutHint}
       </div>
     `;
@@ -2483,14 +2557,14 @@ class App {
           <div class="icon-container-teal icon-container-lg mx-auto mb-4" style="width: 4rem; height: 4rem;">
             ${icon('link', 28)}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">Pairing Request</h3>
-          <p class="text-white/50 mb-6">${safePeerName || 'A device'} wants to pair with you</p>
+          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.requestTitle')}</h3>
+          <p class="text-white/50 mb-6">${t('pairing.wantsToPair', { device: safePeerName || t('pairing.aDevice') })}</p>
           <div class="flex gap-3">
             <button id="btn-reject-pairing" class="btn-secondary flex-1" style="touch-action: manipulation">
-              Reject
+              ${t('common.reject')}
             </button>
             <button id="btn-accept-pairing" class="btn-primary flex-1" style="touch-action: manipulation">
-              Accept
+              ${t('common.accept')}
             </button>
           </div>
         </div>
@@ -2506,17 +2580,17 @@ class App {
         ? `
           <div class="flex gap-3">
             <button id="btn-cancel-pairing" class="btn-secondary flex-1" style="touch-action: manipulation">
-              Cancel
+              ${t('common.cancel')}
             </button>
             <button id="btn-confirm-pin" class="btn-primary flex-1" style="touch-action: manipulation">
-              Confirm
+              ${t('common.confirm')}
             </button>
           </div>
         `
         : `
-          <p class="text-white/40 text-sm mb-4">Waiting for other device to confirm...</p>
+          <p class="text-white/40 text-sm mb-4">${t('pairing.waitingConfirm')}</p>
           <button id="btn-cancel-pairing" class="btn-secondary" style="touch-action: manipulation">
-            Cancel
+            ${t('common.cancel')}
           </button>
         `;
 
@@ -2525,8 +2599,8 @@ class App {
           <div class="icon-container-green icon-container-lg mx-auto mb-4" style="width: 4rem; height: 4rem;">
             ${icon('check', 28)}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">Confirm PIN</h3>
-          <p class="text-white/50 mb-6">Verify this PIN matches on both devices</p>
+          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.confirmPinTitle')}</h3>
+          <p class="text-white/50 mb-6">${t('pairing.verifyPinHint')}</p>
           <div class="pin-display mx-auto mb-6">
             ${pinDigits}
           </div>
@@ -2539,11 +2613,11 @@ class App {
           <div class="mx-auto mb-4">
             ${icon('loader', 48, 'text-teal-400 animate-spin')}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">Pairing...</h3>
-          <p class="text-white/50 mb-4">Waiting for ${safePeerName || 'device'} to respond</p>
-          <p class="text-xs text-white/30 mb-6">Make sure the app is open on the other device</p>
+          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.inProgressTitle')}</h3>
+          <p class="text-white/50 mb-4">${t('pairing.waitingForDevice', { device: safePeerName || t('pairing.deviceFallback') })}</p>
+          <p class="text-xs text-white/30 mb-6">${t('pairing.keepOpenModalHint')}</p>
           <button id="btn-cancel-pairing" class="btn-secondary" style="touch-action: manipulation">
-            Cancel
+            ${t('common.cancel')}
           </button>
         </div>
       `;
@@ -2593,7 +2667,8 @@ class App {
       // Update the paired count on dashboard
       const countEl = $('#paired-count');
       if (countEl) {
-        countEl.textContent = `${store.get('pairedPeers').length} paired`;
+        const count = store.get('pairedPeers').length;
+        countEl.textContent = t('dashboard.pairedCount', { count, unit: formatPairedUnit(count) });
       }
     }
   }
@@ -2653,7 +2728,7 @@ class App {
       this.autoLockTimer = setTimeout(async () => {
         try {
           await commands.lockVault();
-          store.addToast('Window locked. Sync keeps running', 'info');
+          store.addToast(t('toast.windowAutoLocked'), 'info');
         } catch (error) {
           console.error('Failed to auto-lock vault:', error);
         }
@@ -2693,7 +2768,7 @@ function showFileOffer(offer: FileOfferPayload): void {
     'fixed left-4 right-4 top-4 z-[100] rounded-xl border border-white/10 bg-neutral-900/95 p-4 shadow-2xl backdrop-blur';
   const text = document.createElement('p');
   text.className = 'text-sm text-white/80 mb-3';
-  text.textContent = `${offer.from_device} wants to send ${offer.name} (${mb} MB). Accept?`;
+  text.textContent = t('fileOffer.prompt', { device: offer.from_device, name: offer.name, mb });
   const buttons = document.createElement('div');
   buttons.className = 'flex gap-2 justify-end';
   const button = (label: string, accept: boolean, primary: boolean) => {
@@ -2712,7 +2787,7 @@ function showFileOffer(offer: FileOfferPayload): void {
     };
     return b;
   };
-  buttons.append(button('Decline', false, false), button('Accept', true, true));
+  buttons.append(button(t('common.decline'), false, false), button(t('common.accept'), true, true));
   banner.append(text, buttons);
   document.body.appendChild(banner);
 }

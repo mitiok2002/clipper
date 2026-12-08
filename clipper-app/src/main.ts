@@ -9,6 +9,7 @@ import {
   formatShareResultMessage,
 } from './api/commands';
 import { store } from './state/store';
+import { t } from './i18n';
 import { initPlatform, isMobile } from './utils/platform';
 import { getPendingShare } from 'tauri-plugin-clipper-share-api';
 
@@ -34,13 +35,13 @@ async function handleShareIntent(content: string): Promise<void> {
     // Vault is locked - store content for processing after unlock
     console.log('Vault is locked, storing pending share');
     store.set('pendingShare', content);
-    store.addToast('Unlock to share with your devices', 'info');
+    store.addToast(t('share.unlockToShare'), 'info');
     return;
   }
 
   // Vault is unlocked - share immediately
   try {
-    store.addToast('Sharing with your devices...', 'info');
+    store.addToast(t('share.sharing'), 'info');
 
     const result = await handleSharedContent(content);
     const message = formatShareResultMessage(result);
@@ -55,11 +56,11 @@ async function handleShareIntent(content: string): Promise<void> {
     const errorMessage = String(error);
     if (errorMessage.includes('VaultLocked')) {
       store.set('pendingShare', content);
-      store.addToast('Unlock to share with your devices', 'info');
+      store.addToast(t('share.unlockToShare'), 'info');
     } else if (errorMessage.includes('NoPeersAvailable')) {
-      store.addToast('No paired devices. Pair a device first.', 'error');
+      store.addToast(t('share.noPeers'), 'error');
     } else {
-      store.addToast('Failed to share: ' + errorMessage, 'error');
+      store.addToast(t('share.failed', { error: errorMessage }), 'error');
     }
   }
 }
@@ -171,7 +172,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const pending = await processPendingClipboard();
         if (pending) {
           console.log(`Clipboard synced from ${pending.from_device}`);
-          store.addToast(`Clipboard synced from ${pending.from_device}`, 'success');
+          store.addToast(t('clipboard.syncedFrom', { device: pending.from_device }), 'success');
         }
       } catch (e) {
         console.error('Failed to reconnect peers:', e);

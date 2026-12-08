@@ -533,6 +533,9 @@ pub async fn update_settings(
     #[cfg(target_os = "android")]
     crate::android_bridge::send_config(&settings);
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
+
     let device_method = load_auth_method().ok().flatten() == Some(AuthMethod::Device);
     if settings.remember_unlock != old_remember && !device_method {
         if settings.remember_unlock {

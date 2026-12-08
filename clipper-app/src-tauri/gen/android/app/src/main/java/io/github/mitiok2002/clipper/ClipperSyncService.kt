@@ -24,11 +24,13 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import android.util.Log
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.os.LocaleListCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -334,6 +336,7 @@ class ClipperSyncService : Service() {
             "config" -> {
                 val watch = msg.optBoolean("watch")
                 val folder = msg.optString("folder")
+                val lang = msg.optString("lang", "system")
                 mainHandler.post {
                     Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder")
                     // Turning it on again is a fresh request: ask for access again.
@@ -341,6 +344,17 @@ class ClipperSyncService : Service() {
                     watchScreenshots = watch
                     screenshotsFolder = folder
                     updateWatcher()
+                    try {
+                        val target = when (lang) {
+                            "en", "ru" -> LocaleListCompat.forLanguageTags(lang)
+                            else -> LocaleListCompat.getEmptyLocaleList()
+                        }
+                        if (AppCompatDelegate.getApplicationLocales() != target) {
+                            AppCompatDelegate.setApplicationLocales(target)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to update application locales", e)
+                    }
                 }
             }
             "clear" -> {

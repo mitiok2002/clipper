@@ -370,6 +370,8 @@ async fn initialize_app(
         let mut s = state.settings.write().await;
         *s = settings.clone();
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
 
     // The background core (Android service) may already have unlocked and started
     // sync in this process before the window opened.

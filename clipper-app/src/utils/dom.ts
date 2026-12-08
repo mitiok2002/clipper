@@ -1,6 +1,7 @@
 // DOM utility functions
 
 import type { NetworkStatus } from '../api/types';
+import { getLocale, t } from '../i18n';
 
 /**
  * Shorthand for document.querySelector
@@ -37,15 +38,15 @@ export function formatTime(isoString: string): string {
   const diff = now.getTime() - date.getTime();
 
   if (diff < 60000) {
-    return 'Just now';
+    return t('time.justNow');
   } else if (diff < 3600000) {
     const mins = Math.floor(diff / 60000);
-    return `${mins}m ago`;
+    return t('time.minutesAgo', { n: mins });
   } else if (diff < 86400000) {
     const hours = Math.floor(diff / 3600000);
-    return `${hours}h ago`;
+    return t('time.hoursAgo', { n: hours });
   } else {
-    return date.toLocaleDateString();
+    return date.toLocaleDateString(getLocale());
   }
 }
 
@@ -63,10 +64,19 @@ export function truncate(str: string, maxLength: number): string {
  */
 export function getStatusText(status: NetworkStatus): string {
   if (typeof status === 'string') {
-    return status;
+    switch (status) {
+      case 'Connected':
+        return t('status.connected');
+      case 'Disconnected':
+        return t('status.disconnected');
+      case 'Connecting':
+        return t('status.connecting');
+      default:
+        return status;
+    }
   }
   if (status && typeof status === 'object' && 'Error' in status) {
-    return `Error: ${status.Error}`;
+    return t('status.error', { error: status.Error });
   }
-  return 'Unknown';
+  return t('status.unknown');
 }

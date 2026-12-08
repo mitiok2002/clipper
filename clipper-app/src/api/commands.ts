@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { formatDeviceUnit, t } from '../i18n';
 import type { FileOfferPayload } from './events';
 import type {
   AppSettings,
@@ -307,10 +308,11 @@ export interface ShareResult {
  * Centralizes the message logic so UI can present it consistently.
  */
 export function formatShareResultMessage(result: ShareResult): string {
+  const unit = formatDeviceUnit(result.totalPeers);
   if (result.success) {
-    return `Sent to ${result.totalPeers} device(s)`;
+    return t('share.sentResult', { count: result.totalPeers, unit });
   } else {
-    return `Saved to history (${result.totalPeers} device(s))`;
+    return t('share.savedResult', { count: result.totalPeers, unit });
   }
 }
 
