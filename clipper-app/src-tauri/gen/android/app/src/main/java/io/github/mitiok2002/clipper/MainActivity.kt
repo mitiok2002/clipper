@@ -22,6 +22,11 @@ class MainActivity : TauriActivity() {
 
   private var promptedThisLaunch = false
 
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) ClipboardReadActivity.readNow(this)
+  }
+
   override fun onResume() {
     super.onResume()
     // Photo access may have been granted in system settings meanwhile.

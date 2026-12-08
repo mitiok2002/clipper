@@ -33,6 +33,28 @@ class ClipboardReadActivity : Activity() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION or
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
+
+        fun readNow(context: Context) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip?.takeIf { it.itemCount > 0 } ?: return
+            val item = clip.getItemAt(0)
+            val uri = item.uri
+            if (uri != null && isImage(context, clip, uri)) {
+                // Read off the main thread; the activity can close right away.
+                val appContext = context.applicationContext
+                Thread { ClipImages.read(appContext, uri)?.let(ClipperSyncService::submitImage) }.start()
+            } else if (uri == null || item.text != null) {
+                val text = item.coerceToText(context)?.toString()
+                if (!text.isNullOrEmpty()) ClipperSyncService.submitCopy(text)
+            }
+        }
+
+        private fun isImage(context: Context, clip: ClipData, uri: Uri): Boolean {
+            // Our own clipboard image (received from a peer): never send it back.
+            if (uri.authority == ClipperSyncService.fileProviderAuthority(context)) return false
+            if (clip.description.hasMimeType("image/*")) return true
+            return context.contentResolver.getType(uri)?.startsWith("image/") == true
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -68,29 +90,9 @@ class ClipboardReadActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || done) return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
         Log.i(TAG, "Read clipboard ${System.currentTimeMillis() - startedAt}ms after start")
-        if (clip != null) {
-            val item = clip.getItemAt(0)
-            val uri = item.uri
-            if (uri != null && isImage(clip, uri)) {
-                // Read off the main thread; the activity can close right away.
-                val appContext = applicationContext
-                Thread { ClipImages.read(appContext, uri)?.let(ClipperSyncService::submitImage) }.start()
-            } else if (uri == null || item.text != null) {
-                val text = item.coerceToText(this)?.toString()
-                if (!text.isNullOrEmpty()) ClipperSyncService.submitCopy(text)
-            }
-        }
+        readNow(this)
         close()
-    }
-
-    private fun isImage(clip: ClipData, uri: Uri): Boolean {
-        // Our own clipboard image (received from a peer): never send it back.
-        if (uri.authority == ClipperSyncService.fileProviderAuthority(this)) return false
-        if (clip.description.hasMimeType("image/*")) return true
-        return contentResolver.getType(uri)?.startsWith("image/") == true
     }
 
     private fun close() {
