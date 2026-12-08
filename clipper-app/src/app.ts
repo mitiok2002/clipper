@@ -1546,30 +1546,30 @@ class App {
         <!-- Sticky Top Section -->
         <div class="flex-shrink-0 p-4 pb-0">
           <!-- Quick Actions -->
-          <div class="grid grid-cols-2 gap-3 mb-3">
+          <div class="flex items-stretch gap-3 mb-3">
             <!-- Auto Sync Toggle Card -->
-            <button id="dashboard-sync-toggle" class="card p-4 w-full text-left cursor-pointer hover:bg-white/[0.03] transition-colors">
+            <button id="dashboard-sync-toggle" class="card px-3.5 py-4 shrink-0 text-left cursor-pointer hover:bg-white/[0.03] transition-colors">
               <div class="flex items-center gap-3">
-                <div class="${syncEnabled ? 'icon-container-teal' : 'icon-container-orange'}">
+                <div class="${syncEnabled ? 'icon-container-teal' : 'icon-container-orange'} shrink-0">
                   ${icon(syncEnabled ? 'refreshCw' : 'wifiOff', 18)}
                 </div>
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-white">${t('dashboard.autoSync')}</p>
-                  <p class="text-xs text-white/40">${syncEnabled ? t('common.on') : t('common.off')}</p>
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-white whitespace-nowrap">${t('dashboard.autoSync')}</p>
+                  <p class="text-xs text-white/40 whitespace-nowrap">${syncEnabled ? t('common.on') : t('common.off')}</p>
                 </div>
               </div>
             </button>
             <!-- Paired Devices Card -->
-            <button class="card p-4 w-full text-left hover:bg-white/[0.03] transition-colors" data-nav="peers">
+            <button class="card px-3.5 py-4 flex-1 min-w-0 text-left hover:bg-white/[0.03] transition-colors" data-nav="peers">
               <div class="flex items-center gap-3">
-                <div class="icon-container-purple">
+                <div class="icon-container-purple shrink-0">
                   ${icon('monitor', 18)}
                 </div>
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-white">${t('dashboard.devices')}</p>
-                  <p id="paired-count" class="text-xs text-white/40">${t('dashboard.pairedCount', { count: pairedCount, unit: formatPairedUnit(pairedCount) })}</p>
+                  <p class="text-sm font-medium text-white truncate">${t('dashboard.devices')}</p>
+                  <p id="paired-count" class="text-xs text-white/40 truncate">${t('dashboard.pairedCount', { count: pairedCount, unit: formatPairedUnit(pairedCount) })}</p>
                 </div>
-                <div class="text-white/30">
+                <div class="text-white/30 shrink-0">
                   ${icon('chevronRight', 16)}
                 </div>
               </div>
