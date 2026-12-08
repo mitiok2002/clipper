@@ -222,6 +222,8 @@
 
   /* CSS custom properties for easy access */
   --bg-primary: #0a0a0b;
+  --bg-header: rgba(17, 17, 19, 0.8);
+  --bg-nav: rgba(17, 17, 19, 0.9);
   --bg-card: rgba(255, 255, 255, 0.02);
   --bg-card-hover: rgba(255, 255, 255, 0.05);
   --border-card: rgba(255, 255, 255, 0.06);
@@ -895,10 +897,6 @@ nav,
 }
 
 /* =============================================================================
-   Reduced Motion
-   ============================================================================= */
-
-/* =============================================================================
    Staggered Entrance Animations
    ============================================================================= */
 
@@ -1036,6 +1034,485 @@ nav,
   transition:
     transform 0.1s ease,
     opacity 0.1s ease;
+}
+
+.app-shell {
+  background: var(--bg-primary);
+}
+
+.app-header {
+  background: var(--bg-header);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-card);
+}
+
+.app-nav {
+  background: var(--bg-nav);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-card);
+}
+
+.file-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 10, 11, 0.85);
+  border: 2px dashed rgba(45, 212, 191, 0.6);
+  border-radius: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 15px;
+  pointer-events: none;
+}
+
+/* =============================================================================
+   Theme Switcher (3-state pill: System / Dark / Light)
+   ============================================================================= */
+
+.theme-switcher {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 2px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.theme-switcher-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.theme-switcher-btn:hover {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.theme-switcher-btn.active {
+  background: #f1f5f9;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* =============================================================================
+   Variant A Light Theme («Чистый нативный»)
+   ============================================================================= */
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-primary: #f4f5f7;
+  --bg-header: rgba(244, 245, 247, 0.92);
+  --bg-nav: rgba(255, 255, 255, 0.95);
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8fafc;
+  --border-card: rgba(15, 23, 42, 0.08);
+  --border-card-hover: rgba(15, 23, 42, 0.16);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-tertiary: #475569;
+  --text-muted: #64748b;
+  --accent-teal: #0d9488;
+  --accent-teal-glow: rgba(13, 148, 136, 0.25);
+  --accent-orange: #ea580c;
+  --accent-orange-glow: rgba(234, 88, 12, 0.25);
+}
+
+:root[data-theme='light'] body::before,
+:root[data-theme='light'] .orb {
+  display: none;
+}
+
+:root[data-theme='light'] .theme-switcher {
+  background: rgba(15, 23, 42, 0.07);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme='light'] .theme-switcher-btn {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .theme-switcher-btn:hover {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .theme-switcher-btn.active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme='light'] .card {
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.04),
+    0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+:root[data-theme='light'] .card::before {
+  display: none;
+}
+
+:root[data-theme='light'] .card:hover {
+  box-shadow:
+    0 4px 12px rgba(15, 23, 42, 0.06),
+    0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme='light'] .card-elevated {
+  box-shadow: 0 4px 20px -4px rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme='light'] .btn-primary {
+  box-shadow: 0 4px 18px -4px rgba(13, 148, 136, 0.35);
+}
+
+:root[data-theme='light'] .btn-primary:hover {
+  box-shadow: 0 8px 24px -4px rgba(13, 148, 136, 0.42);
+}
+
+:root[data-theme='light'] .btn-secondary {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme='light'] .btn-secondary:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+:root[data-theme='light'] .btn-ghost {
+  color: #475569;
+}
+
+:root[data-theme='light'] .btn-ghost:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .btn-danger {
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.22);
+}
+
+:root[data-theme='light'] .btn-danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+:root[data-theme='light'] .input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: var(--text-primary);
+}
+
+:root[data-theme='light'] .input:focus {
+  background: #ffffff;
+  border-color: #0d9488;
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.12);
+}
+
+:root[data-theme='light'] .select {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: var(--text-primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%23475569'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+}
+
+:root[data-theme='light'] .select option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .select:focus {
+  border-color: #0d9488;
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.12);
+}
+
+:root[data-theme='light'] .checkbox {
+  border-color: rgba(15, 23, 42, 0.22);
+  background: #ffffff;
+}
+
+:root[data-theme='light'] .checkbox:checked {
+  background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
+  border-color: transparent;
+}
+
+:root[data-theme='light'] .divider {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .icon-container-teal {
+  background: rgba(13, 148, 136, 0.12);
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .icon-container-orange {
+  background: rgba(234, 88, 12, 0.12);
+  color: #ea580c;
+}
+
+:root[data-theme='light'] .icon-container-green {
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+}
+
+:root[data-theme='light'] .icon-container-blue {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+
+:root[data-theme='light'] .icon-container-purple {
+  background: rgba(147, 51, 234, 0.12);
+  color: #9333ea;
+}
+
+:root[data-theme='light'] .copy-btn.copied {
+  color: #16a34a !important;
+  background-color: rgba(22, 163, 74, 0.12) !important;
+}
+
+:root[data-theme='light'] .pin-display {
+  background: rgba(13, 148, 136, 0.08);
+  border-color: rgba(13, 148, 136, 0.25);
+  color: #0d9488;
+  box-shadow: 0 4px 20px rgba(13, 148, 136, 0.08);
+}
+
+:root[data-theme='light'] .pin-digit {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .shortcut-kbd {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.05);
+}
+
+:root[data-theme='light'] .empty-state-icon {
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.04) 0%, rgba(15, 23, 42, 0.01) 100%);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .nav-item {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .nav-item:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.05);
+}
+
+:root[data-theme='light'] .nav-item-active {
+  color: #0d9488;
+  background: rgba(13, 148, 136, 0.1);
+}
+
+:root[data-theme='light'] .nav-item-active:hover {
+  color: #0d9488;
+  background: rgba(13, 148, 136, 0.14);
+}
+
+:root[data-theme='light'] .modal-overlay {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+:root[data-theme='light'] .modal-content {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 20px 45px -12px rgba(15, 23, 42, 0.22);
+}
+
+:root[data-theme='light'] .toast {
+  box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme='light'] .toast-success {
+  background: rgba(240, 253, 244, 0.96);
+  border-color: rgba(22, 163, 74, 0.35);
+  color: #15803d;
+}
+
+:root[data-theme='light'] .toast-error {
+  background: rgba(254, 242, 242, 0.96);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #b91c1c;
+}
+
+:root[data-theme='light'] .toast-info {
+  background: rgba(240, 253, 250, 0.96);
+  border-color: rgba(13, 148, 136, 0.35);
+  color: #0f766e;
+}
+
+:root[data-theme='light'] .file-drop-overlay {
+  background: rgba(244, 245, 247, 0.92);
+  border-color: rgba(13, 148, 136, 0.55);
+  color: #0f172a;
+}
+
+:root[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+:root[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+:root[data-theme='light'] * {
+  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+}
+
+/* Tailwind utility light-mode overrides */
+:root[data-theme='light']
+  .text-white:not(.btn-primary):not(.btn-primary *):not(.btn-danger):not(.btn-danger *):not(
+    .theme-switcher-btn.active
+  ):not(.theme-switcher-btn.active *) {
+  color: var(--text-primary);
+}
+
+:root[data-theme='light'] .btn-primary,
+:root[data-theme='light'] .btn-primary .text-white,
+:root[data-theme='light'] .btn-danger .text-white,
+:root[data-theme='light'] .glow-teal .text-white {
+  color: #ffffff;
+}
+
+:root[data-theme='light'] .text-white\/90 {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .text-white\/80 {
+  color: #1e293b;
+}
+
+:root[data-theme='light'] .text-white\/70 {
+  color: #334155;
+}
+
+:root[data-theme='light'] .text-white\/60 {
+  color: #475569;
+}
+
+:root[data-theme='light'] .text-white\/50 {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .text-white\/40 {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .text-white\/35 {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .text-white\/30 {
+  color: #94a3b8;
+}
+
+:root[data-theme='light'] .text-white\/25 {
+  color: #94a3b8;
+}
+
+:root[data-theme='light'] .text-white\/20 {
+  color: #cbd5e1;
+}
+
+:root[data-theme='light'] .hover\:text-white\/60:hover {
+  color: #334155;
+}
+
+:root[data-theme='light'] .hover\:text-white\/70:hover {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .bg-white\/5 {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme='light'] .bg-white\/10 {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .bg-white\/20 {
+  background-color: rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme='light'] .bg-white\/\[0\.03\] {
+  background-color: rgba(15, 23, 42, 0.03);
+}
+
+:root[data-theme='light'] .border-white\/10 {
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme='light'] .border-white\/5 {
+  border-color: rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme='light'] .hover\:bg-white\/\[0\.02\]:hover {
+  background-color: rgba(15, 23, 42, 0.03);
+}
+
+:root[data-theme='light'] .hover\:bg-white\/\[0\.03\]:hover {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme='light'] .hover\:bg-white\/10:hover {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .bg-neutral-900\/95 {
+  background-color: rgba(255, 255, 255, 0.96);
+}
+
+:root[data-theme='light'] .text-teal-400 {
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .hover\:text-teal-400:hover {
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .text-orange-400 {
+  color: #ea580c;
+}
+
+:root[data-theme='light'] .text-red-400 {
+  color: #dc2626;
+}
+
+:root[data-theme='light'] .text-red-400\/80 {
+  color: rgba(220, 38, 38, 0.85);
+}
+
+:root[data-theme='light'] .text-red-300\/80 {
+  color: #b91c1c;
+}
+
+:root[data-theme='light'] .hover\:text-red-400:hover {
+  color: #dc2626;
+}
+
+:root[data-theme='light'] .text-amber-400 {
+  color: #d97706;
 }
 
 /* =============================================================================

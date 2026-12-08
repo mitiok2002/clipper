@@ -2,14 +2,43 @@ package io.github.mitiok2002.clipper
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
+  companion object {
+    @Volatile
+    private var current: WeakReference<MainActivity>? = null
+
+    @Volatile
+    private var lastTheme: String = "system"
+
+    fun applyTheme(theme: String) {
+      lastTheme = theme
+      val activity = current?.get() ?: return
+      activity.runOnUiThread {
+        val window = activity.window ?: return@runOnUiThread
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val isLight = when (theme) {
+          "light" -> true
+          "dark" -> false
+          else -> (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES
+        }
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+      }
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    current = WeakReference(this)
+    applyTheme(lastTheme)
     if (Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) {
@@ -29,6 +58,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    applyTheme(lastTheme)
     // Photo access may have been granted in system settings meanwhile.
     ClipperSyncService.onMediaPermissionChanged()
     // Once per launch, like Key Mapper: ask for copy detection if it is off.
@@ -36,5 +66,10 @@ class MainActivity : TauriActivity() {
       promptedThisLaunch = true
       window.decorView.postDelayed({ if (!isFinishing) AccessibilityPrompt.showIfNeeded(this) }, 800)
     }
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    applyTheme(lastTheme)
   }
 }

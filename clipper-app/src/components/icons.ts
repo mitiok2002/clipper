@@ -32,6 +32,8 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Sun,
+  Moon,
   createElement,
   type IconNode,
 } from 'lucide';
@@ -68,6 +70,8 @@ const iconMap: Record<string, IconNode> = {
   chevronRight: ChevronRight,
   eye: Eye,
   eyeOff: EyeOff,
+  sun: Sun,
+  moon: Moon,
 };
 
 export type IconName = keyof typeof iconMap;

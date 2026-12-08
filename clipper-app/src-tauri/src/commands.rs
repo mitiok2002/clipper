@@ -533,6 +533,8 @@ pub async fn update_settings(
     #[cfg(target_os = "android")]
     crate::android_bridge::send_config(&settings);
 
+    crate::apply_window_theme(&app_handle, &settings.theme);
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
 

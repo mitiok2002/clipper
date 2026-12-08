@@ -12,6 +12,11 @@ import { store } from './state/store';
 import { t } from './i18n';
 import { initPlatform, isMobile } from './utils/platform';
 import { getPendingShare } from 'tauri-plugin-clipper-share-api';
+import { applyTheme, getStoredTheme, initThemeListener } from './theme';
+
+// Apply stored theme before first render to avoid flash of wrong color scheme
+applyTheme(getStoredTheme());
+initThemeListener(() => store.get('settings').theme || 'system');
 
 // Track if the app has fully initialized (Tauri IPC is ready)
 let appInitialized = false;

@@ -19,6 +19,7 @@ import {
 import { isAndroid, isDesktop, isMac } from './utils/platform';
 import type {
   AppLanguage,
+  AppTheme,
   ClipboardEntry,
   DiscoveredPeer,
   ImageCompression,
@@ -26,6 +27,7 @@ import type {
   ScreenshotTarget,
   SecretStorageMethod,
 } from './api/types';
+import { applyTheme } from './theme';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
 // causing "image/svg+xml is not a valid JavaScript MIME type" error on first load
 import logoDark from './assets/logo_dark.svg?url';
@@ -91,9 +93,11 @@ class App {
           ...store.get('settings'),
           ...settings,
           language: settings.language || 'system',
+          theme: settings.theme || 'system',
         };
         store.set('settings', normalizedSettings);
         setLanguage(normalizedSettings.language);
+        applyTheme(normalizedSettings.theme);
       } catch (settingsError) {
         console.error('Failed to load settings:', settingsError);
       }
@@ -160,6 +164,28 @@ class App {
       if (navEl) {
         const view = navEl.getAttribute('data-nav') as View;
         store.set('currentView', view);
+        return;
+      }
+
+      // Theme switcher buttons
+      const themeBtn = target.closest('[data-theme-mode]') as HTMLButtonElement | null;
+      if (themeBtn) {
+        const mode = themeBtn.getAttribute('data-theme-mode') as AppTheme | null;
+        if (mode === 'system' || mode === 'dark' || mode === 'light') {
+          const oldSettings = store.get('settings');
+          const previousTheme = oldSettings.theme || 'system';
+          applyTheme(mode);
+          this.syncThemeSwitcherButtons(mode);
+          const settings = { ...oldSettings, theme: mode };
+          try {
+            await commands.updateSettings(settings);
+            store.set('settings', settings);
+          } catch (error) {
+            applyTheme(previousTheme);
+            this.syncThemeSwitcherButtons(previousTheme);
+            store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          }
+        }
         return;
       }
 
@@ -1213,9 +1239,11 @@ class App {
         ...store.get('settings'),
         ...settings,
         language: settings.language || 'system',
+        theme: settings.theme || 'system',
       };
       store.set('deviceInfo', deviceInfo);
       store.set('settings', normalizedSettings);
+      applyTheme(normalizedSettings.theme);
       if (setLanguage(normalizedSettings.language)) {
         this.render();
       }
@@ -1261,6 +1289,10 @@ class App {
   private handleSettingsChange(): void {
     const view = store.get('currentView');
     const settings = store.get('settings');
+    const activeTheme = settings.theme || 'system';
+
+    applyTheme(activeTheme);
+    this.syncThemeSwitcherButtons(activeTheme);
 
     if (setLanguage(settings.language || 'system')) {
       this.render();
@@ -1359,14 +1391,37 @@ class App {
     });
   }
 
+  private syncThemeSwitcherButtons(activeTheme: AppTheme): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-theme-mode]').forEach((btn) => {
+      const isActive = btn.getAttribute('data-theme-mode') === activeTheme;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-checked', String(isActive));
+    });
+  }
+
+  private renderThemeSwitcher(activeTheme: AppTheme): string {
+    const options: Array<{ mode: AppTheme; iconName: IconName; label: string }> = [
+      { mode: 'system', iconName: isDesktop() ? 'monitor' : 'smartphone', label: t('theme.system') },
+      { mode: 'dark', iconName: 'moon', label: t('theme.dark') },
+      { mode: 'light', iconName: 'sun', label: t('theme.light') },
+    ];
+    return `
+      <div class="theme-switcher" role="radiogroup">
+        ${options
+          .map((opt) => {
+            const active = activeTheme === opt.mode;
+            return `<button type="button" data-theme-mode="${opt.mode}" role="radio" aria-checked="${active}" class="theme-switcher-btn${active ? ' active' : ''}" title="${opt.label}" aria-label="${opt.label}">${icon(opt.iconName, 14)}</button>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   /** Files dropped on the window are sent to paired devices and saved there. */
   private async setupFileDrop(): Promise<void> {
     const overlay = document.createElement('div');
     overlay.id = 'file-drop-overlay';
-    overlay.style.cssText =
-      'position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;' +
-      'background:rgba(10,10,11,0.85);border:2px dashed rgba(45,212,191,0.6);border-radius:12px;' +
-      'color:rgba(255,255,255,0.85);font-size:15px;pointer-events:none;';
+    overlay.className = 'file-drop-overlay';
     overlay.textContent = t('drop.overlay');
     document.body.appendChild(overlay);
 
@@ -1463,7 +1518,7 @@ class App {
 
     if (state.isLoading) {
       this.root.innerHTML = `
-        <div class="flex items-center justify-center h-screen" style="background: #0a0a0b;">
+        <div class="app-shell flex items-center justify-center h-screen">
           <!-- Ambient orbs -->
           <div class="orb orb-teal animate-float" style="width: 300px; height: 300px; top: -10%; left: -5%;"></div>
           <div class="orb orb-orange animate-float-delayed" style="width: 250px; height: 250px; bottom: 0; right: -10%;"></div>
@@ -1502,13 +1557,13 @@ class App {
     }
 
     this.root.innerHTML = `
-      <div class="flex flex-col h-screen relative" style="background: #0a0a0b;">
+      <div class="app-shell flex flex-col h-screen relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
 
         <!-- Header -->
-        <header class="relative z-10 px-4 py-1 pt-safe-top border-b" style="background: rgba(17, 17, 19, 0.8); backdrop-filter: blur(12px); border-color: rgba(255, 255, 255, 0.06);">
+        <header class="app-header relative z-10 px-4 py-1 pt-safe-top">
           <div class="flex items-center justify-between">
             <button class="flex items-center gap-3 hover:opacity-80 transition-opacity" data-nav="dashboard">
               <img src="${logoDark}" alt="${t('app.logoAlt')}" class="w-12 h-12" />
@@ -1517,14 +1572,17 @@ class App {
                 <p class="text-xs text-white/40">${state.settings.device_name}</p>
               </div>
             </button>
-            <!-- Lock Button with teal icon container styling -->
-            ${
-              store.get('vaultAuthMethod') === 'device'
-                ? ''
-                : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="${t('header.lockWindow')}">
-              ${icon('lock', 16)}
-            </button>`
-            }
+            <div class="flex items-center gap-2 shrink-0">
+              ${this.renderThemeSwitcher(state.settings.theme || 'system')}
+              <!-- Lock Button with teal icon container styling -->
+              ${
+                store.get('vaultAuthMethod') === 'device'
+                  ? ''
+                  : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="${t('header.lockWindow')}">
+                ${icon('lock', 16)}
+              </button>`
+              }
+            </div>
           </div>
         </header>
 
@@ -1534,7 +1592,7 @@ class App {
         </main>
 
         <!-- Bottom Navigation -->
-        <nav class="relative z-10 pb-safe-bottom" style="background: rgba(17, 17, 19, 0.9); backdrop-filter: blur(12px); border-top: 1px solid rgba(255, 255, 255, 0.06);">
+        <nav class="app-nav relative z-10 pb-safe-bottom">
           <div class="flex justify-around py-2">
             ${this.renderNavItem('dashboard', 'home', t('nav.home'))}
             ${this.renderNavItem('peers', 'users', t('nav.devices'))}
@@ -2053,8 +2111,8 @@ class App {
                 maxlength="8"
                 placeholder="••••"
                 autocomplete="off"
-                class="w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-                style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: white; outline: none;"
+                class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
+                style="font-size: 1.25rem; outline: none;"
               />
             </div>
             <p id="lock-error" class="text-red-400 text-xs text-center mt-2 hidden"></p>
@@ -2068,7 +2126,7 @@ class App {
         `;
 
     return `
-      <div class="flex flex-col h-screen relative" style="background: #0a0a0b;">
+      <div class="app-shell flex flex-col h-screen relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -2109,7 +2167,7 @@ class App {
    */
   private renderMigrationRequired(): string {
     return `
-      <div class="flex flex-col h-screen relative" style="background: #0a0a0b;">
+      <div class="app-shell flex flex-col h-screen relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-orange animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-teal animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -2218,8 +2276,8 @@ class App {
             value="${escapeHtml(savedDeviceName)}"
             maxlength="50"
             placeholder="${t('onboarding.deviceNamePlaceholder')}"
-            class="w-full px-4 py-3 rounded-xl text-white"
-            style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); outline: none;"
+            class="input w-full px-4 py-3 rounded-xl text-white"
+            style="font-size: 1rem; outline: none;"
           />
           <p id="onboarding-step1-error" class="text-red-400 text-xs mt-2 hidden"></p>
         </div>
@@ -2258,9 +2316,9 @@ class App {
           </button>
 
           <!-- Alternative: PIN -->
-          <button id="btn-auth-pin" class="w-full p-4 rounded-xl text-left transition-all hover:scale-[1.02]" style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1);">
+          <button id="btn-auth-pin" class="w-full p-4 rounded-xl text-left transition-all hover:scale-[1.02] bg-white/5 border border-white/10">
             <div class="flex items-start gap-3">
-              <div class="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0" style="background: rgba(255, 255, 255, 0.1);">
+              <div class="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-white/10">
                 ${icon('key', 20, 'text-white/60')}
               </div>
               <div class="flex-1">
@@ -2299,8 +2357,8 @@ class App {
               maxlength="8"
               placeholder="••••"
               autocomplete="new-password"
-              class="w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-              style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: white; outline: none;"
+              class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
+              style="font-size: 1.25rem; outline: none;"
             />
           </div>
           <div>
@@ -2313,8 +2371,8 @@ class App {
               maxlength="8"
               placeholder="••••"
               autocomplete="new-password"
-              class="w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-              style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: white; outline: none;"
+              class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
+              style="font-size: 1.25rem; outline: none;"
             />
           </div>
           <p id="onboarding-step3-error" class="text-red-400 text-xs text-center hidden"></p>
@@ -2334,7 +2392,7 @@ class App {
     }
 
     return `
-      <div class="flex flex-col h-screen relative" style="background: #0a0a0b;">
+      <div class="app-shell flex flex-col h-screen relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -2405,8 +2463,8 @@ class App {
                 placeholder="${t('reset.placeholder')}"
                 autocomplete="off"
                 autocapitalize="characters"
-                class="w-full px-4 py-3 rounded-xl text-center text-white font-mono uppercase"
-                style="background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); outline: none;"
+                class="input w-full px-4 py-3 rounded-xl text-center text-white font-mono uppercase"
+                style="font-size: 1rem; outline: none;"
               />
               <p id="reset-error" class="text-red-400 text-xs text-center mt-2 hidden"></p>
             </div>

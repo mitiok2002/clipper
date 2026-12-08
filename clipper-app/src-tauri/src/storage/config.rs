@@ -73,6 +73,8 @@ pub struct AppSettings {
     pub ignored_apps: Vec<String>,
     /// UI language preference: "system", "en", or "ru".
     pub language: String,
+    /// UI theme preference: "system", "light", or "dark".
+    pub theme: String,
 }
 
 impl Default for AppSettings {
@@ -100,6 +102,7 @@ impl Default for AppSettings {
             received_files_dir: String::new(),
             ignored_apps: default_ignored_apps(),
             language: "system".to_string(),
+            theme: "system".to_string(),
         }
     }
 }
@@ -171,6 +174,32 @@ mod tests {
         let json = r#"{"language":"ru"}"#;
         let settings: AppSettings = serde_json::from_str(json).expect("deserialize settings with language");
         assert_eq!(settings.language, "ru");
+    }
+
+    #[test]
+    fn default_theme_is_system() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.theme, "system");
+    }
+
+    #[test]
+    fn deserialize_without_theme_defaults_to_system() {
+        let json = r#"{"device_name":"TestDevice","auto_sync_enabled":false}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize old settings");
+        assert_eq!(settings.device_name, "TestDevice");
+        assert!(!settings.auto_sync_enabled);
+        assert_eq!(settings.theme, "system");
+    }
+
+    #[test]
+    fn deserialize_explicit_theme() {
+        let light: AppSettings =
+            serde_json::from_str(r#"{"theme":"light"}"#).expect("deserialize settings with light theme");
+        assert_eq!(light.theme, "light");
+
+        let dark: AppSettings =
+            serde_json::from_str(r#"{"theme":"dark"}"#).expect("deserialize settings with dark theme");
+        assert_eq!(dark.theme, "dark");
     }
 
     #[test]

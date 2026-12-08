@@ -8,7 +8,7 @@
 //! carrying newline-delimited JSON:
 //!   Rust -> service: {"t":"write","text":"..."} | {"t":"clear"}
 //!                    | {"t":"image","path":"<png/jpeg file>","mime":"image/png"}
-//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/","target":"clipboard","lang":"system"}
+//!                    | {"t":"config","watch":true,"folder":"Pictures/Screenshots/","target":"clipboard","lang":"system","theme":"system"}
 //!                    | {"t":"notice","text":"..."}
 //!                    | {"t":"savefile","path":"<cache file>","name":"a.pdf","mime":"...","folder":"Clipper"}
 //!   service -> Rust: {"t":"copy","text":"..."}
@@ -56,6 +56,8 @@ enum Message {
         target: crate::storage::ScreenshotTarget,
         #[serde(default)]
         lang: String,
+        #[serde(default)]
+        theme: String,
     },
     /// A short message the service shows as a toast (e.g. why a file was not sent).
     Notice { text: String },
@@ -123,6 +125,7 @@ fn config_message(settings: &AppSettings) -> Message {
         folder: settings.screenshots_folder.clone(),
         target: settings.screenshot_target,
         lang: settings.language.clone(),
+        theme: settings.theme.clone(),
     }
 }
 

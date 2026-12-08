@@ -371,6 +371,7 @@ async fn initialize_app(
         let mut s = state.settings.write().await;
         *s = settings.clone();
     }
+    apply_window_theme(&app_handle, &settings.theme);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
 
@@ -728,6 +729,25 @@ pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Applies the user's theme preference ("system", "light", "dark") to the main desktop window.
+pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_theme(match theme {
+                "light" => Some(tauri::Theme::Light),
+                "dark" => Some(tauri::Theme::Dark),
+                _ => None,
+            });
+        }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, theme);
     }
 }
 

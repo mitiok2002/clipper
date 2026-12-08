@@ -351,14 +351,16 @@ class ClipperSyncService : Service() {
                 val folder = msg.optString("folder")
                 val target = msg.optString("target", "clipboard").ifBlank { "clipboard" }
                 val lang = msg.optString("lang", "system")
+                val theme = msg.optString("theme", "system").ifBlank { "system" }
                 mainHandler.post {
-                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder target=$target")
+                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder target=$target theme=$theme")
                     // Turning it on again is a fresh request: ask for access again.
                     if (watch && !watchScreenshots) askedForMedia = false
                     watchScreenshots = watch
                     screenshotsFolder = folder
                     screenshotTarget = target
                     updateWatcher()
+                    MainActivity.applyTheme(theme)
                     try {
                         val locales = when (lang) {
                             "en", "ru" -> LocaleListCompat.forLanguageTags(lang)

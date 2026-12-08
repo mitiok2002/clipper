@@ -7,6 +7,11 @@ export const ru: Record<TranslationKey, string> = {
   'app.loading': 'Загружаем...',
   'header.lockWindow': 'Заблокировать',
 
+  // Theme switcher
+  'theme.system': 'Как в системе',
+  'theme.dark': 'Тёмная тема',
+  'theme.light': 'Светлая тема',
+
   // Navigation
   'nav.home': 'Главная',
   'nav.devices': 'Устройства',

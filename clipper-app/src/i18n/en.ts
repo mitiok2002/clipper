@@ -5,6 +5,11 @@ export const en = {
   'app.loading': 'Loading Clipper...',
   'header.lockWindow': 'Lock window',
 
+  // Theme switcher
+  'theme.system': 'System theme',
+  'theme.dark': 'Dark theme',
+  'theme.light': 'Light theme',
+
   // Navigation
   'nav.home': 'Home',
   'nav.devices': 'Devices',

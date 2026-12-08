@@ -75,6 +75,9 @@ export interface SecretStorageStatus {
 /** Interface language setting ('system' follows OS locale). */
 export type AppLanguage = 'system' | 'en' | 'ru';
 
+/** Interface color theme setting ('system' follows OS color scheme). */
+export type AppTheme = 'system' | 'light' | 'dark';
+
 /** How much images are shrunk before sending. */
 export type ImageCompression = 'off' | 'balanced' | 'strong';
 
@@ -83,6 +86,7 @@ export type ScreenshotTarget = 'clipboard' | 'file' | 'both';
 
 export interface AppSettings {
   language: AppLanguage;
+  theme: AppTheme;
   device_name: string;
   auto_sync_enabled: boolean;
   clipboard_history_limit: number;
