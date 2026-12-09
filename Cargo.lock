@@ -852,6 +852,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows 0.62.2",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]

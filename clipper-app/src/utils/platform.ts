@@ -54,6 +54,13 @@ export function isMac(): boolean {
 }
 
 /**
+ * Returns true if running on Windows.
+ */
+export function isWindows(): boolean {
+  return cachedPlatform === 'windows';
+}
+
+/**
  * Returns true if running on a desktop platform (not mobile).
  */
 export function isDesktop(): boolean {

@@ -75,10 +75,11 @@ jobs:
           rm certificate.p12
 
       - name: Build plugin JS bindings
-        working-directory: clipper-app/tauri-plugin-clipper-share
         run: |
-          yarn install
-          yarn build
+          yarn --cwd clipper-app/tauri-plugin-clipper-share install
+          yarn --cwd clipper-app/tauri-plugin-clipper-share build
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret install
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret build
 
       - name: Install frontend dependencies
         working-directory: clipper-app
@@ -99,7 +100,7 @@ jobs:
         with:
           projectPath: clipper-app
           tagName: v__VERSION__
-          releaseName: 'DecentPaste v__VERSION__'
+          releaseName: 'Clipper v__VERSION__'
           releaseBody: 'See the assets to download and install this version.'
           releaseDraft: true
           prerelease: true

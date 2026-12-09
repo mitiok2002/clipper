@@ -1865,12 +1865,25 @@ pub async fn pick_received_files_dir(
         .map_err(|e| e.to_string())?;
         rx.await.map_err(|e| e.to_string())
     }
+    #[cfg(target_os = "windows")]
+    {
+        let initial = {
+            let s = state.settings.read().await;
+            crate::files::resolve_dir(&s.received_files_dir, || {
+                use tauri::Manager;
+                app.path().download_dir().ok()
+            })
+        };
+        tokio::task::spawn_blocking(move || crate::windows_dialogs::pick_folder(initial.as_deref()))
+            .await
+            .map_err(|e| e.to_string())
+    }
     #[cfg(target_os = "android")]
     {
         let _ = (app, state);
         crate::android_bridge::pick_folder().await
     }
-    #[cfg(not(any(target_os = "macos", target_os = "android")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
     {
         let _ = (app, state);
         Ok(None)

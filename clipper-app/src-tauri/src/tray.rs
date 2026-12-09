@@ -24,6 +24,7 @@ mod desktop {
         recent_ids: Mutex<Vec<String>>,
         transfer_items: Mutex<Vec<MenuItem<Wry>>>,
         is_ru: Mutex<bool>,
+        global_shortcut: Mutex<String>,
     }
 
     static TRAY_HANDLES: OnceLock<TrayHandles> = OnceLock::new();
@@ -208,6 +209,18 @@ mod desktop {
             format!("{}…", prefix)
         } else {
             prefix
+        }
+    }
+
+    pub(crate) fn tooltip_with_transfers(
+        is_ru: bool,
+        shortcut: &str,
+        transfers: &[crate::transfer::TransferProgress],
+    ) -> String {
+        if let Some(summary) = tray_title_for_transfers(transfers) {
+            format!("Clipper — {}", summary)
+        } else {
+            tooltip_label(is_ru, shortcut)
         }
     }
 
@@ -470,7 +483,7 @@ mod desktop {
 
         let menu = Menu::with_items(app, &menu_items)?;
 
-        let tooltip = tooltip_label(is_ru, shortcut);
+        let tooltip = tooltip_with_transfers(is_ru, shortcut, &snapshot.active_transfers);
         Ok((menu, recent_ids, transfer_items, tooltip))
     }
 
@@ -488,6 +501,9 @@ mod desktop {
                 }
                 if let Ok(mut guard) = handles.is_ru.lock() {
                     *guard = resolve_is_ru(&snapshot.language);
+                }
+                if let Ok(mut guard) = handles.global_shortcut.lock() {
+                    *guard = snapshot.global_shortcut.clone();
                 }
                 if let Err(e) = handles.tray_icon.set_menu(Some(menu)) {
                     tracing::warn!("Failed to update tray menu: {}", e);
@@ -585,6 +601,20 @@ mod desktop {
                 }
             });
         }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let shortcut = handles
+                .global_shortcut
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            let tooltip = tooltip_with_transfers(is_ru, &shortcut, &transfers);
+            let _ = handles.app.run_on_main_thread(move || {
+                if let Some(h) = TRAY_HANDLES.get() {
+                    let _ = h.tray_icon.set_tooltip(Some(tooltip));
+                }
+            });
+        }
     }
 
     fn copy_recent_item(app: &AppHandle, idx: usize) {
@@ -629,12 +659,32 @@ mod desktop {
         });
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn send_picked_files(paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            for path in paths {
+                if let Err(e) =
+                    crate::transfer::send_path(path.clone(), None, None, false).await
+                {
+                    tracing::warn!("Failed to send file {} from tray: {}", path.display(), e);
+                }
+            }
+        });
+    }
+
     /// Setup system tray with menu and click handlers (desktop only)
     pub fn setup_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = tauri::async_runtime::block_on(collect_tray_snapshot(app));
         let (menu, recent_ids, transfer_items, tooltip) = build_tray_menu(app, &snapshot)?;
 
-        let tray_image = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+        #[cfg(target_os = "macos")]
+        let tray_bytes: &[u8] = include_bytes!("../icons/tray-icon.png");
+        #[cfg(not(target_os = "macos"))]
+        let tray_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+        let tray_image = tauri::image::Image::from_bytes(tray_bytes)
             .unwrap_or_else(|_| app.default_window_icon().unwrap().clone());
 
         let tray_icon = TrayIconBuilder::new()
@@ -687,30 +737,24 @@ mod desktop {
                                             paths.push(std::path::PathBuf::from(p.to_string()));
                                         }
                                     }
-                                    if !paths.is_empty() {
-                                        tauri::async_runtime::spawn(async move {
-                                            for path in paths {
-                                                if let Err(e) = crate::transfer::send_path(
-                                                    path.clone(),
-                                                    None,
-                                                    None,
-                                                    false,
-                                                )
-                                                .await
-                                                {
-                                                    tracing::warn!(
-                                                        "Failed to send file {} from tray: {}",
-                                                        path.display(),
-                                                        e
-                                                    );
-                                                }
-                                            }
-                                        });
-                                    }
+                                    send_picked_files(paths);
                                 }
                             });
                         }
-                        #[cfg(not(target_os = "macos"))]
+                        #[cfg(target_os = "windows")]
+                        {
+                            tauri::async_runtime::spawn(async move {
+                                if let Ok(paths) =
+                                    tokio::task::spawn_blocking(crate::windows_dialogs::pick_files)
+                                        .await
+                                {
+                                    send_picked_files(
+                                        paths.into_iter().map(std::path::PathBuf::from).collect(),
+                                    );
+                                }
+                            });
+                        }
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                         {
                             crate::show_main_window(app);
                         }
@@ -793,6 +837,7 @@ mod desktop {
             recent_ids: Mutex::new(recent_ids),
             transfer_items: Mutex::new(transfer_items),
             is_ru: Mutex::new(resolve_is_ru(&snapshot.language)),
+            global_shortcut: Mutex::new(snapshot.global_shortcut.clone()),
         });
 
         info!("System tray initialized");
@@ -986,6 +1031,22 @@ mod desktop {
             assert_eq!(
                 format_transfer_menu_label(&active, true),
                 format!("↑ {} · 50% (5.0/10.0 МБ)", expected_name)
+            );
+        }
+
+        #[test]
+        fn tooltip_with_transfers_shows_summary_or_shortcut() {
+            assert_eq!(
+                tooltip_with_transfers(false, "", &[]),
+                "Clipper"
+            );
+            assert_eq!(
+                tooltip_with_transfers(
+                    false,
+                    "",
+                    &[make_transfer("receive", 2 * 1024 * 1024, 4 * 1024 * 1024, "active", "big.zip")]
+                ),
+                "Clipper — ↓ 50%"
             );
         }
     }

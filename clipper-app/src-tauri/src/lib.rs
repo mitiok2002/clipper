@@ -15,6 +15,8 @@ mod transfer;
 mod headless;
 mod tray;
 pub mod vault;
+#[cfg(target_os = "windows")]
+mod windows_dialogs;
 
 use chrono::Utc;
 use std::sync::atomic::{AtomicBool, Ordering};

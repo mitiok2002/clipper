@@ -169,6 +169,7 @@ export const ru: Record<TranslationKey, string> = {
   'settings.defaultFolderMobile': 'Download/Clipper',
   'settings.ignoredApps': 'Не синхронизировать данные',
   'settings.ignoredAppsHint': 'Данные от указанных приложений не синхронизируются. Bundle ID, по одному на строку.',
+  'settings.ignoredAppsHintWindows': 'Имена процессов (например, 1password.exe), по одному на строку. Копирования из них не синхронизируются.',
   'settings.system': 'Система',
   'settings.accessibility': 'Спецвозможности',
   'settings.accessibilityEnabled': 'Включены — отслеживание копирования активно',

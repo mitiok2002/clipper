@@ -167,6 +167,7 @@ export const en = {
   'settings.defaultFolderMobile': 'Download/Clipper',
   'settings.ignoredApps': 'Ignored apps',
   'settings.ignoredAppsHint': 'Bundle IDs, one per line. Copies from these apps are never synced',
+  'settings.ignoredAppsHintWindows': 'Executable names (e.g. 1password.exe), one per line. Copies from these apps are never synced',
   'settings.system': 'System',
   'settings.accessibility': 'Accessibility Service',
   'settings.accessibilityEnabled': 'Enabled — background copy detection active',

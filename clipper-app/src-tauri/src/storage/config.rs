@@ -76,10 +76,10 @@ pub struct AppSettings {
     pub screenshot_target: ScreenshotTarget,
     /// Save files that paired devices send (shared files, screenshots).
     pub accept_files: bool,
-    /// Where received files are saved. Desktop: a folder path, empty means the
-    /// Desktop. Android: a folder inside Downloads, empty means "Clipper".
+    /// Where received files are saved. Desktop: a folder path, empty means
+    /// Downloads. Android: a folder inside Download, empty means "Clipper".
     pub received_files_dir: String,
-    /// Bundle identifiers of apps whose copies are never synced (macOS).
+    /// App identifiers whose copies are never synced (macOS bundle IDs / Windows exe names).
     pub ignored_apps: Vec<String>,
     /// UI language preference: "system", "en", or "ru".
     pub language: String,
@@ -127,6 +127,7 @@ impl Default for AppSettings {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn default_ignored_apps() -> Vec<String> {
     [
         "com.1password.1password",
@@ -134,6 +135,19 @@ fn default_ignored_apps() -> Vec<String> {
         "com.bitwarden.desktop",
         "com.apple.keychainaccess",
         "com.apple.Passwords",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn default_ignored_apps() -> Vec<String> {
+    [
+        "1password.exe",
+        "bitwarden.exe",
+        "keepass.exe",
+        "keepassxc.exe",
     ]
     .iter()
     .map(|s| s.to_string())

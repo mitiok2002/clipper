@@ -17,7 +17,7 @@ import {
   setLanguage,
   t,
 } from './i18n';
-import { isAndroid, isDesktop, isMac } from './utils/platform';
+import { isAndroid, isDesktop, isMac, isWindows } from './utils/platform';
 import type {
   AppLanguage,
   AppTheme,
@@ -126,6 +126,7 @@ class App {
 
     if (screenLockMode === 'biometric') {
       if (isMac()) return t('security.touchId');
+      if (isWindows()) return t('security.windowsHello');
       if (isAndroid()) return t('security.biometric');
       return this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
     }
@@ -2445,7 +2446,9 @@ class App {
                     const biometricAvailable = store.get('biometricAvailable');
                     const biometricLabel = isMac()
                       ? t('settings.screenLock.biometricMac')
-                      : t('settings.screenLock.biometricMobile');
+                      : isWindows()
+                        ? t('security.windowsHello')
+                        : t('settings.screenLock.biometricMobile');
                     return `<div class="p-4">
               <div class="flex items-center justify-between gap-3">
                 <div class="flex-1 min-w-0">
@@ -2571,7 +2574,7 @@ class App {
                 ? `<div class="divider"></div>
             <div class="p-4">
               <span class="text-sm text-white/70 block">${t('settings.ignoredApps')}</span>
-              <span class="text-xs text-white/40 block mb-2">${t('settings.ignoredAppsHint')}</span>
+              <span class="text-xs text-white/40 block mb-2">${isWindows() ? t('settings.ignoredAppsHintWindows') : t('settings.ignoredAppsHint')}</span>
               <textarea id="ignored-apps-input" rows="4" class="input w-full font-mono text-xs">${escapeHtml(
                 (settings.ignored_apps ?? []).join('\n'),
               )}</textarea>

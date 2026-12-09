@@ -319,8 +319,14 @@ fn read_snapshot() -> Snapshot {
     crate::clipboard::macos::read_snapshot()
 }
 
+#[cfg(target_os = "windows")]
+fn read_snapshot() -> Snapshot {
+    crate::clipboard::windows::read_snapshot()
+}
+
 #[cfg(all(
     not(target_os = "macos"),
+    not(target_os = "windows"),
     not(any(target_os = "android", target_os = "ios"))
 ))]
 fn read_snapshot() -> Snapshot {
@@ -336,13 +342,27 @@ fn read_snapshot() -> Snapshot {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
 /// Puts received content on this device's clipboard.
 pub fn set_clipboard(content: &ClipContent) -> Result<(), String> {
     match content {
         ClipContent::Text(t) => set_clipboard_content(t),
         #[cfg(target_os = "macos")]
         ClipContent::Image(img) => crate::clipboard::macos::write_image(img),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        ClipContent::Image(img) => crate::clipboard::windows::write_image(img),
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         ClipContent::Image(_) => Err("Images are not supported on this platform yet".into()),
     }
 }
@@ -518,5 +538,16 @@ mod tests {
         s.sync_images = false;
         d.decide(image(10), None, &s, t0);
         assert_eq!(d.decide(image(10), None, &s, later), Action::None);
+    }
+
+    #[test]
+    fn rgba_to_png_roundtrips_with_image_data() {
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128];
+        let png = rgba_to_png(&rgba, 2, 2).expect("PNG encoding should succeed");
+        let parsed = super::super::content::ImageData::from_encoded(png)
+            .expect("ImageData should parse encoded PNG");
+        assert_eq!(parsed.width, 2);
+        assert_eq!(parsed.height, 2);
+        assert_eq!(parsed.mime, super::super::content::MIME_PNG);
     }
 }

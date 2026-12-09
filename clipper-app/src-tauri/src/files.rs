@@ -50,9 +50,12 @@ pub fn resolve_dir(configured: &str, default: impl FnOnce() -> Option<PathBuf>) 
     if configured.is_empty() {
         return default();
     }
-    if configured == "~" || configured.starts_with("~/") {
-        let home = std::env::var_os("HOME")?;
-        return Some(PathBuf::from(home).join(configured.trim_start_matches('~').trim_start_matches('/')));
+    if configured == "~" || configured.starts_with("~/") || configured.starts_with("~\\") {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        let rel = configured
+            .trim_start_matches('~')
+            .trim_start_matches(['/', '\\']);
+        return Some(PathBuf::from(home).join(rel));
     }
     Some(PathBuf::from(configured))
 }

@@ -144,6 +144,46 @@ pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), Str
         .map_err(|_| "Biometric authentication was cancelled".to_string())?
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_biometric_available() -> bool {
+    use windows::Security::Credentials::UI::{UserConsentVerifier, UserConsentVerifierAvailability};
+
+    UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|op| op.join())
+        .is_ok_and(|avail| avail == UserConsentVerifierAvailability::Available)
+}
+
+#[cfg(target_os = "windows")]
+pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+
+    let msg = reason.to_string();
+    tokio::task::spawn_blocking(move || -> std::result::Result<(), String> {
+        let status = UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(msg.as_str()))
+            .and_then(|op| op.join())
+            .map_err(|e| format!("Windows Hello failed: {}", e))?;
+        match status {
+            UserConsentVerificationResult::Verified => Ok(()),
+            UserConsentVerificationResult::Canceled => Err("Authentication cancelled".into()),
+            UserConsentVerificationResult::DeviceNotPresent
+            | UserConsentVerificationResult::NotConfiguredForUser => {
+                Err("Windows Hello is not configured on this device".into())
+            }
+            UserConsentVerificationResult::DisabledByPolicy => {
+                Err("Windows Hello is disabled by system policy".into())
+            }
+            UserConsentVerificationResult::DeviceBusy => Err("Windows Hello device is busy".into()),
+            UserConsentVerificationResult::RetriesExhausted => {
+                Err("Too many failed Windows Hello attempts".into())
+            }
+            _ => Err("Windows Hello authentication failed".into()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(target_os = "android")]
 pub fn is_biometric_available() -> bool {
     crate::android_bridge::is_biometric_available()
@@ -154,12 +194,12 @@ pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), Str
     crate::android_bridge::authenticate_biometric(reason).await
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
 pub fn is_biometric_available() -> bool {
     false
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
 pub async fn authenticate_biometric(_reason: &str) -> std::result::Result<(), String> {
     Err("Biometric authentication is not supported on this platform".into())
 }
