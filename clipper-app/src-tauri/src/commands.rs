@@ -1051,6 +1051,7 @@ pub async fn unlock_vault(
                 }
             }
             *state.vault_status.write().await = VaultStatus::Unlocked;
+            crate::mark_window_active();
             let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
             crate::tray::refresh_tray_global();
             info!("Window unlocked");
@@ -1064,6 +1065,7 @@ pub async fn unlock_vault(
     if already_open {
         drop(manager);
         *state.vault_status.write().await = VaultStatus::Unlocked;
+        crate::mark_window_active();
         let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
         crate::tray::refresh_tray_global();
         info!("Window unlocked");
@@ -1072,6 +1074,7 @@ pub async fn unlock_vault(
 
     remember_if_enabled(&app_handle, &state, &manager).await;
     finish_unlock(&state, manager).await;
+    crate::mark_window_active();
     crate::tray::refresh_tray_global();
     info!("Vault unlocked successfully");
     Ok(())

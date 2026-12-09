@@ -90,15 +90,25 @@ pub fn run() {
 
                 // Intercept window close to hide to tray instead of quitting
                 if let Some(window) = app.get_webview_window("main") {
-                    let app_handle_for_close = app_handle.clone();
-                    window.on_window_event(move |event| {
-                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let app_handle_for_window = app_handle.clone();
+                    window.on_window_event(move |event| match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } => {
                             api.prevent_close();
-                            if let Some(w) = app_handle_for_close.get_webview_window("main") {
+                            mark_window_inactive();
+                            if let Some(w) = app_handle_for_window.get_webview_window("main") {
                                 let _ = w.hide();
-                                let _ = app_handle_for_close.emit("app-minimized-to-tray", ());
+                                let _ = app_handle_for_window.emit("app-minimized-to-tray", ());
                             }
                         }
+                        tauri::WindowEvent::Focused(false) => {
+                            mark_window_inactive();
+                        }
+                        tauri::WindowEvent::Focused(true) => {
+                            if !lock_if_idle_expired(&app_handle_for_window) {
+                                mark_window_active();
+                            }
+                        }
+                        _ => {}
                     });
                 }
 
@@ -122,10 +132,9 @@ pub fn run() {
                                         && window.is_focused().unwrap_or(false)
                                     {
                                         let _ = window.hide();
+                                        mark_window_inactive();
                                     } else {
-                                        let _ = window.unminimize();
-                                        let _ = window.show();
-                                        let _ = window.set_focus();
+                                        show_main_window(app);
                                     }
                                 }
                             }
@@ -718,6 +727,96 @@ pub fn mark_services_stopped() {
     SERVICES_STARTED.store(false, Ordering::SeqCst);
 }
 
+/// Returns true when auto-lock is configured and the elapsed inactive time meets or exceeds it.
+pub fn is_idle_expired(elapsed: std::time::Duration, auto_lock_minutes: u32) -> bool {
+    auto_lock_minutes > 0
+        && elapsed >= std::time::Duration::from_secs(u64::from(auto_lock_minutes) * 60)
+}
+
+#[cfg(desktop)]
+static LAST_WINDOW_INACTIVE_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+/// Records when the desktop window first became inactive so repeated blur/hide events keep the earliest timestamp.
+#[cfg(desktop)]
+pub fn mark_window_inactive() {
+    let mut guard = LAST_WINDOW_INACTIVE_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(std::time::Instant::now());
+    }
+}
+
+#[cfg(not(desktop))]
+pub fn mark_window_inactive() {}
+
+/// Clears the desktop window inactivity timestamp when the window is active or freshly unlocked.
+#[cfg(desktop)]
+pub fn mark_window_active() {
+    let mut guard = LAST_WINDOW_INACTIVE_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+#[cfg(not(desktop))]
+pub fn mark_window_active() {}
+
+/// Locks the unlocked desktop window if wall-clock idle time exceeded `auto_lock_minutes`.
+#[cfg(desktop)]
+pub fn lock_if_idle_expired<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    let inactive_at = {
+        let guard = LAST_WINDOW_INACTIVE_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
+    };
+    let Some(inactive_at) = inactive_at else {
+        return false;
+    };
+    let elapsed = inactive_at.elapsed();
+
+    let state = app.state::<AppState>();
+    let Ok(settings) = state.settings.try_read() else {
+        return false;
+    };
+    let auto_lock_minutes = settings.auto_lock_minutes;
+    let screen_lock_mode = settings.screen_lock_mode;
+    drop(settings);
+
+    if !is_idle_expired(elapsed, auto_lock_minutes) {
+        return false;
+    }
+
+    let window_lock_enabled = screen_lock_mode != storage::ScreenLockMode::Off
+        || vault::load_auth_method().ok().flatten() != Some(vault::AuthMethod::Device);
+    if !window_lock_enabled {
+        return false;
+    }
+
+    let Ok(mut vault_status) = state.vault_status.try_write() else {
+        return false;
+    };
+    if *vault_status != VaultStatus::Unlocked {
+        return false;
+    }
+
+    *vault_status = VaultStatus::Locked;
+    drop(vault_status);
+
+    mark_window_active();
+    let _ = app.emit("vault-status", VaultStatus::Locked);
+    tray::refresh_tray_global();
+    info!("Window auto-locked after idle period");
+    true
+}
+
+#[cfg(not(desktop))]
+pub fn lock_if_idle_expired<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> bool {
+    false
+}
+
 /// Argument the login item starts the app with, so it stays in the menu bar.
 #[cfg(desktop)]
 const LAUNCHED_HIDDEN_ARG: &str = "--hidden";
@@ -731,6 +830,7 @@ async fn show_window_if_needed(app: &AppHandle) {
     if !hidden_launch || !unlocked {
         show_main_window(app);
     } else {
+        mark_window_inactive();
         info!("Started at login: running in the menu bar");
     }
 }
@@ -738,6 +838,7 @@ async fn show_window_if_needed(app: &AppHandle) {
 /// Shows and focuses the main window.
 #[cfg(desktop)]
 pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
+    lock_if_idle_expired(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -1822,4 +1923,17 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
     start_guard.armed = false;
     info!("Network services started successfully");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_idle_expired;
+    use std::time::Duration;
+
+    #[test]
+    fn is_idle_expired_respects_threshold_and_zero() {
+        assert!(!is_idle_expired(Duration::from_secs(59), 1));
+        assert!(is_idle_expired(Duration::from_secs(60), 1));
+        assert!(!is_idle_expired(Duration::from_secs(3600), 0));
+    }
 }

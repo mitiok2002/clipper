@@ -82,6 +82,8 @@ class App {
   private pairingInProgress: boolean = false; // Guard against duplicate pairing operations
   private modalRenderPending: boolean = false; // Debounce modal renders
   private autoLockTimer: ReturnType<typeof setTimeout> | null = null; // Auto-lock timer
+  private lastActivityAt: number = Date.now();
+  private autoLockInFlight = false;
   private pairingTimeout: ReturnType<typeof setTimeout> | null = null; // Pairing timeout
   private shortcutRecordingCleanup: (() => void) | null = null;
 
@@ -3411,15 +3413,53 @@ class App {
     }
   }
 
+  private clearAutoLockTimer(): void {
+    if (this.autoLockTimer) {
+      clearTimeout(this.autoLockTimer);
+      this.autoLockTimer = null;
+    }
+  }
+
+  /**
+   * Lock immediately when wall-clock elapsed time since last activity exceeds auto_lock_minutes.
+   */
+  private checkIdleAutoLock(): boolean {
+    const settings = store.get('settings');
+    const vaultStatus = store.get('vaultStatus');
+
+    if (this.hasWindowLock() && settings.auto_lock_minutes > 0 && vaultStatus === 'Unlocked') {
+      const timeoutMs = settings.auto_lock_minutes * 60 * 1000;
+      if (Date.now() - this.lastActivityAt >= timeoutMs) {
+        this.clearAutoLockTimer();
+        if (!this.autoLockInFlight) {
+          this.autoLockInFlight = true;
+          void (async () => {
+            try {
+              await commands.lockVault();
+              store.addToast(t('toast.windowAutoLocked'), 'info');
+            } catch (error) {
+              console.error('Failed to auto-lock vault:', error);
+            } finally {
+              this.autoLockInFlight = false;
+            }
+          })();
+        }
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /**
    * Reset the auto-lock timer based on current settings.
    * Called on user activity and when settings change.
    */
-  private resetAutoLockTimer(): void {
-    // Clear existing timer
-    if (this.autoLockTimer) {
-      clearTimeout(this.autoLockTimer);
-      this.autoLockTimer = null;
+  private resetAutoLockTimer(markActivity = true): void {
+    this.clearAutoLockTimer();
+
+    if (markActivity) {
+      this.lastActivityAt = Date.now();
     }
 
     const settings = store.get('settings');
@@ -3428,30 +3468,62 @@ class App {
     // Only set timer if window lock is enabled, auto-lock is enabled, and vault is unlocked
     if (this.hasWindowLock() && settings.auto_lock_minutes > 0 && vaultStatus === 'Unlocked') {
       const timeoutMs = settings.auto_lock_minutes * 60 * 1000;
-      this.autoLockTimer = setTimeout(async () => {
-        try {
-          await commands.lockVault();
-          store.addToast(t('toast.windowAutoLocked'), 'info');
-        } catch (error) {
-          console.error('Failed to auto-lock vault:', error);
-        }
-      }, timeoutMs);
+      const remainingMs = Math.max(0, timeoutMs - (Date.now() - this.lastActivityAt));
+      this.autoLockTimer = setTimeout(() => {
+        void this.checkIdleAutoLock();
+      }, remainingMs);
     }
   }
 
   /**
    * Setup activity tracking to reset the auto-lock timer.
-   * Listens for user interactions to detect activity.
+   * Listens for user interactions, focus/visibility resume, and vault/settings changes.
    */
   private setupActivityTracking(): void {
     const activityEvents = ['mousedown', 'keydown', 'touchstart', 'scroll'];
     activityEvents.forEach((eventType) => {
-      document.addEventListener(eventType, () => this.resetAutoLockTimer(), { passive: true });
+      document.addEventListener(
+        eventType,
+        () => {
+          if (!this.checkIdleAutoLock()) {
+            this.resetAutoLockTimer(true);
+          }
+        },
+        { passive: true },
+      );
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (!this.checkIdleAutoLock()) {
+          this.resetAutoLockTimer(false);
+        }
+      }
+    });
+
+    window.addEventListener('focus', () => {
+      if (!this.checkIdleAutoLock()) {
+        this.resetAutoLockTimer(false);
+      }
     });
 
     // Also reset timer when vault is unlocked or settings change
-    store.subscribe('vaultStatus', () => this.resetAutoLockTimer());
-    store.subscribe('settings', () => this.resetAutoLockTimer());
+    store.subscribe('vaultStatus', () => {
+      if (store.get('vaultStatus') === 'Unlocked') {
+        this.resetAutoLockTimer(true);
+      } else {
+        this.clearAutoLockTimer();
+      }
+    });
+    store.subscribe('settings', () => {
+      if (!this.checkIdleAutoLock()) {
+        this.resetAutoLockTimer(false);
+      }
+    });
+
+    if (store.get('vaultStatus') === 'Unlocked') {
+      this.resetAutoLockTimer(true);
+    }
   }
 }
 
