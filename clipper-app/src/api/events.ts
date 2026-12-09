@@ -166,3 +166,7 @@ class EventManager {
 }
 
 export const eventManager = new EventManager();
+
+export function onNavigate(callback: (view: string) => void): Promise<UnlistenFn> {
+  return listen<string>('navigate', (e) => callback(e.payload));
+}

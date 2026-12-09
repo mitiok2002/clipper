@@ -122,6 +122,8 @@ export interface AppSettings {
   received_files_dir: string;
   /** Bundle identifiers of apps whose copies are never synced (macOS) */
   ignored_apps: string[];
+  /** Global keyboard shortcut to show or hide the window (desktop) */
+  global_shortcut: string;
 }
 
 // Device info

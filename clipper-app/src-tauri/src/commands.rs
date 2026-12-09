@@ -209,6 +209,8 @@ pub async fn remove_paired_peer(
         let _ = app_handle.emit("peer-discovered", discovered);
     }
 
+    crate::tray::refresh_tray_global();
+
     Ok(())
 }
 
@@ -499,6 +501,7 @@ pub async fn clear_clipboard_history(state: State<'_, AppState>) -> Result<()> {
     }
     // Flush-on-write: persist cleared history to vault immediately
     state.flush_clipboard_history().await?;
+    crate::tray::refresh_tray_global();
     Ok(())
 }
 
@@ -515,12 +518,26 @@ pub async fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<()> {
-    // Check if device name changed
-    let (old_device_name, old_remember) = {
+    // Check if device name, remember_unlock, or global_shortcut changed
+    let (old_device_name, old_remember, old_shortcut) = {
         let current = state.settings.read().await;
-        (current.device_name.clone(), current.remember_unlock)
+        (
+            current.device_name.clone(),
+            current.remember_unlock,
+            current.global_shortcut.clone(),
+        )
     };
     let name_changed = old_device_name != settings.device_name;
+
+    if settings.global_shortcut != old_shortcut {
+        if let Err(e) = crate::apply_global_shortcut(&app_handle, &settings.global_shortcut) {
+            let _ = crate::apply_global_shortcut(&app_handle, &old_shortcut);
+            return Err(ClipperError::Config(format!(
+                "Invalid global shortcut: {}",
+                e
+            )));
+        }
+    }
 
     save_settings(&settings)?;
 
@@ -535,8 +552,7 @@ pub async fn update_settings(
 
     crate::apply_window_theme(&app_handle, &settings.theme);
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
+    crate::tray::refresh_tray_global();
 
     let device_method = load_auth_method().ok().flatten() == Some(AuthMethod::Device);
     if settings.remember_unlock != old_remember && !device_method {
@@ -790,6 +806,7 @@ pub async fn setup_vault_with_secure_storage(
 
     // Emit vault status change AFTER network is ready
     let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+    crate::tray::refresh_tray_global();
 
     info!("Vault setup with secure storage completed");
     Ok(())
@@ -867,6 +884,7 @@ pub async fn setup_vault_with_pin(
 
     // Emit vault status change AFTER network is ready
     let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+    crate::tray::refresh_tray_global();
 
     info!("Vault setup with PIN completed");
     Ok(())
@@ -957,6 +975,7 @@ pub async fn setup_vault_with_secure_storage_and_pin(
 
     // Emit vault status change AFTER network is ready
     let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+    crate::tray::refresh_tray_global();
 
     info!("Vault setup with secure storage + PIN completed");
     Ok(())
@@ -993,12 +1012,14 @@ pub async fn unlock_vault(
         drop(manager);
         *state.vault_status.write().await = VaultStatus::Unlocked;
         let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+        crate::tray::refresh_tray_global();
         info!("Window unlocked");
         return Ok(());
     }
 
     remember_if_enabled(&app_handle, &state, &manager).await;
     finish_unlock(&state, manager).await;
+    crate::tray::refresh_tray_global();
     info!("Vault unlocked successfully");
     Ok(())
 }
@@ -1070,6 +1091,7 @@ pub(crate) async fn finish_unlock(state: &AppState, manager: VaultManager) {
         tracing::error!("Failed to start network services: {}", e);
     }
     crate::sync_core::emit("vault-status", VaultStatus::Unlocked);
+    crate::tray::refresh_tray_global();
 }
 
 /// Keeps the vault key as the device unlock key when the setting allows it.
@@ -1095,6 +1117,7 @@ pub async fn lock_vault(app_handle: AppHandle, state: State<'_, AppState>) -> Re
     let _ = state.flush_all_to_vault().await;
     *state.vault_status.write().await = VaultStatus::Locked;
     let _ = app_handle.emit("vault-status", VaultStatus::Locked);
+    crate::tray::refresh_tray_global();
     info!("Window locked; sync keeps running");
     Ok(())
 }
@@ -1166,6 +1189,7 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
 
     // Emit vault status change
     let _ = app_handle.emit("vault-status", VaultStatus::NotSetup);
+    crate::tray::refresh_tray_global();
 
     info!("Vault reset completed");
     Ok(())
@@ -1515,6 +1539,7 @@ async fn share_clipboard_content(
 
     // Emit to frontend
     let _ = app_handle.emit("clipboard-sent", entry);
+    crate::tray::refresh_tray_global();
 
     Ok(())
 }

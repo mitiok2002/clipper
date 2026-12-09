@@ -117,6 +117,7 @@ class Store {
         accept_files: true,
         received_files_dir: '',
         ignored_apps: [],
+        global_shortcut: 'CommandOrControl+Shift+D',
       },
       deviceInfo: null,
       isLoading: true,

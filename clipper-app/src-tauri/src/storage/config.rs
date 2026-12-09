@@ -75,6 +75,8 @@ pub struct AppSettings {
     pub language: String,
     /// UI theme preference: "system", "light", or "dark".
     pub theme: String,
+    /// Global shortcut to toggle the window (empty disables it).
+    pub global_shortcut: String,
 }
 
 impl Default for AppSettings {
@@ -103,6 +105,7 @@ impl Default for AppSettings {
             ignored_apps: default_ignored_apps(),
             language: "system".to_string(),
             theme: "system".to_string(),
+            global_shortcut: "CommandOrControl+Shift+D".to_string(),
         }
     }
 }
@@ -226,5 +229,31 @@ mod tests {
 
         let both: AppSettings = serde_json::from_str(r#"{"screenshot_target":"both"}"#).expect("deserialize both");
         assert_eq!(both.screenshot_target, ScreenshotTarget::Both);
+    }
+
+    #[test]
+    fn default_global_shortcut_is_cmd_shift_d() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.global_shortcut, "CommandOrControl+Shift+D");
+    }
+
+    #[test]
+    fn deserialize_without_global_shortcut_defaults_to_cmd_shift_d() {
+        let json = r#"{"device_name":"TestDevice","auto_sync_enabled":true}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize old settings");
+        assert_eq!(settings.global_shortcut, "CommandOrControl+Shift+D");
+    }
+
+    #[test]
+    fn deserialize_explicit_and_empty_global_shortcut() {
+        let custom: AppSettings =
+            serde_json::from_str(r#"{"global_shortcut":"CommandOrControl+Shift+C"}"#)
+                .expect("deserialize custom global_shortcut");
+        assert_eq!(custom.global_shortcut, "CommandOrControl+Shift+C");
+
+        let empty: AppSettings =
+            serde_json::from_str(r#"{"global_shortcut":""}"#)
+                .expect("deserialize empty global_shortcut");
+        assert_eq!(empty.global_shortcut, "");
     }
 }

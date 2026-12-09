@@ -15,7 +15,7 @@ tauri-build.workspace = true
 
 [dependencies]
 # Tauri
-tauri = { workspace = true, features = ["tray-icon"] }
+tauri = { workspace = true, features = ["tray-icon", "image-png"] }
 tauri-plugin-opener.workspace = true
 tauri-plugin-process.workspace = true
 tauri-plugin-clipboard-manager.workspace = true

@@ -108,28 +108,30 @@ pub fn run() {
                     Some(vec![LAUNCHED_HIDDEN_ARG]),
                 ))?;
 
-                // Global shortcut to show/focus window (CommandOrControl+Shift+D)
+                // Global shortcut plugin to toggle main window (bound from settings in initialize_app)
                 use tauri_plugin_global_shortcut::{
                     Builder as GlobalShortcutBuilder, ShortcutState,
                 };
-                match GlobalShortcutBuilder::new().with_shortcuts(["CommandOrControl+Shift+D"]) {
-                    Ok(builder) => {
-                        if let Err(e) = app.handle().plugin(
-                            builder
-                                .with_handler(|app, _shortcut, event| {
-                                    if event.state == ShortcutState::Pressed {
-                                        if let Some(window) = app.get_webview_window("main") {
-                                            let _ = window.show();
-                                            let _ = window.set_focus();
-                                        }
+                if let Err(e) = app.handle().plugin(
+                    GlobalShortcutBuilder::new()
+                        .with_handler(|app, _shortcut, event| {
+                            if event.state == ShortcutState::Pressed {
+                                if let Some(window) = app.get_webview_window("main") {
+                                    if window.is_visible().unwrap_or(false)
+                                        && window.is_focused().unwrap_or(false)
+                                    {
+                                        let _ = window.hide();
+                                    } else {
+                                        let _ = window.unminimize();
+                                        let _ = window.show();
+                                        let _ = window.set_focus();
                                     }
-                                })
-                                .build(),
-                        ) {
-                            warn!("Failed to register global shortcut: {}", e);
-                        }
-                    }
-                    Err(e) => warn!("Failed to parse global shortcut: {}", e),
+                                }
+                            }
+                        })
+                        .build(),
+                ) {
+                    warn!("Failed to initialize global shortcut plugin: {}", e);
                 }
             }
 
@@ -372,8 +374,9 @@ async fn initialize_app(
         *s = settings.clone();
     }
     apply_window_theme(&app_handle, &settings.theme);
+    let _ = apply_global_shortcut(&app_handle, &settings.global_shortcut);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    tray::refresh_tray_labels(&settings.language, settings.auto_sync_enabled);
+    tray::refresh_tray_global();
 
     // The background core (Android service) may already have unlocked and started
     // sync in this process before the window opened.
@@ -732,6 +735,30 @@ pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Registers (or clears when empty) the global toggle shortcut from settings.
+pub fn apply_global_shortcut(
+    app: &tauri::AppHandle,
+    shortcut: &str,
+) -> std::result::Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        let _ = app.global_shortcut().unregister_all();
+        let trimmed = shortcut.trim();
+        if !trimmed.is_empty() {
+            app.global_shortcut()
+                .register(trimmed)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, shortcut);
+        Ok(())
+    }
+}
+
 /// Applies the user's theme preference ("system", "light", "dark") to the main desktop window.
 pub fn apply_window_theme(app: &tauri::AppHandle, theme: &str) {
     #[cfg(desktop)]
@@ -985,6 +1012,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
 
                         // Emit to frontend
                         let _ = sync_core::emit("clipboard-sent", entry);
+                        tray::refresh_tray_global();
                     }
                 }
             }
@@ -1110,11 +1138,13 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
 
                     if updated_paired {
                         info!("Updated paired peer {} name to '{}'", peer_id, device_name);
+                        tray::refresh_tray_global();
                     }
                 }
 
                 NetworkEvent::PeerConnected(peer) => {
                     let _ = sync_core::emit("peer-connected", &peer);
+                    tray::refresh_tray_global();
 
                     // Note: We don't mark as Connected here - wait for PeerReady
                     // which indicates gossipsub subscription is complete
@@ -1132,6 +1162,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                     }
 
                     let _ = sync_core::emit("peer-disconnected", peer_id);
+                    tray::refresh_tray_global();
 
                     debug!("Peer {} disconnected", peer_id);
                 }
@@ -1144,6 +1175,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         let mut ready = state.ready_peers.write().await;
                         ready.insert(peer_id.clone());
                     }
+                    tray::refresh_tray_global();
 
                     // Decrement pending dials and notify if all done
                     let prev = state.pending_dials.fetch_sub(1, Ordering::SeqCst);
@@ -1175,6 +1207,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         let mut ready = state.ready_peers.write().await;
                         ready.remove(peer_id);
                     }
+                    tray::refresh_tray_global();
 
                     debug!("Peer {} no longer ready (gossipsub unsubscribed)", peer_id);
                 }
@@ -1388,6 +1421,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                             "deviceName": final_device_name,
                         }),
                     );
+                    tray::refresh_tray_global();
                 }
 
                 NetworkEvent::PairingFailed { session_id, error } => {
@@ -1506,6 +1540,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                                     );
                                     state.add_clipboard_entry(entry.clone()).await;
                                     let _ = sync_core::emit("clipboard-received", entry);
+                                    tray::refresh_tray_global();
                                 }
                                 break;
                             }
@@ -1748,6 +1783,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                                         state.add_clipboard_entry(entry.clone()).await;
                                         let _ =
                                             sync_core::emit("clipboard-received", entry);
+                                        tray::refresh_tray_global();
 
                                         info!(
                                             "Synced clipboard from {} (hash: {})",

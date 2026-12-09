@@ -1,5 +1,5 @@
 import { store, type Toast, type View } from './state/store';
-import { eventManager, type FileOfferPayload } from './api/events';
+import { eventManager, onNavigate, type FileOfferPayload } from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -32,12 +32,57 @@ import { applyTheme } from './theme';
 // causing "image/svg+xml is not a valid JavaScript MIME type" error on first load
 import logoDark from './assets/logo_dark.svg?url';
 
+const DEFAULT_GLOBAL_SHORTCUT = 'CommandOrControl+Shift+D';
+
+const MODIFIER_CODES = new Set([
+  'MetaLeft',
+  'MetaRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'CapsLock',
+]);
+
+const CODE_TO_KEY: Record<string, string> = {
+  Space: 'Space',
+  Backquote: 'Backquote',
+  Minus: 'Minus',
+  Equal: 'Equal',
+  BracketLeft: 'BracketLeft',
+  BracketRight: 'BracketRight',
+  Semicolon: 'Semicolon',
+  Quote: 'Quote',
+  Comma: 'Comma',
+  Period: 'Period',
+  Slash: 'Slash',
+  Backslash: 'Backslash',
+};
+
+const KEY_DISPLAY_LABELS: Record<string, string> = {
+  backquote: '`',
+  minus: '-',
+  equal: '=',
+  bracketleft: '[',
+  bracketright: ']',
+  semicolon: ';',
+  quote: "'",
+  comma: ',',
+  period: '.',
+  slash: '/',
+  backslash: '\\',
+  space: 'Space',
+};
+
 class App {
   private root: HTMLElement;
   private pairingInProgress: boolean = false; // Guard against duplicate pairing operations
   private modalRenderPending: boolean = false; // Debounce modal renders
   private autoLockTimer: ReturnType<typeof setTimeout> | null = null; // Auto-lock timer
   private pairingTimeout: ReturnType<typeof setTimeout> | null = null; // Pairing timeout
+  private shortcutRecordingCleanup: (() => void) | null = null;
 
   constructor(rootElement: HTMLElement) {
     this.root = rootElement;
@@ -94,6 +139,7 @@ class App {
           ...settings,
           language: settings.language || 'system',
           theme: settings.theme || 'system',
+          global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
         };
         store.set('settings', normalizedSettings);
         setLanguage(normalizedSettings.language);
@@ -384,6 +430,22 @@ class App {
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
         }
+        return;
+      }
+
+      // Global shortcut recorder & reset (desktop only)
+      if (target.closest('#btn-record-shortcut')) {
+        if (this.shortcutRecordingCleanup) {
+          this.stopShortcutRecording();
+        } else {
+          this.startShortcutRecording();
+        }
+        return;
+      }
+
+      if (target.closest('#btn-reset-shortcut')) {
+        this.stopShortcutRecording(false);
+        await this.saveGlobalShortcut(DEFAULT_GLOBAL_SHORTCUT);
         return;
       }
 
@@ -1157,6 +1219,16 @@ class App {
         store.set('settings', settings);
       }
     });
+
+    // Handle navigation requests from system tray
+    void onNavigate((view) => {
+      if (
+        (view === 'dashboard' || view === 'peers' || view === 'settings') &&
+        store.get('vaultStatus') === 'Unlocked'
+      ) {
+        store.set('currentView', view);
+      }
+    }).catch(console.error);
   }
 
   /**
@@ -1240,6 +1312,7 @@ class App {
         ...settings,
         language: settings.language || 'system',
         theme: settings.theme || 'system',
+        global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
       };
       store.set('deviceInfo', deviceInfo);
       store.set('settings', normalizedSettings);
@@ -1339,6 +1412,7 @@ class App {
       if (receivedFilesDisplay) {
         receivedFilesDisplay.textContent = this.formatReceivedFilesDir(settings.received_files_dir ?? '');
       }
+      this.syncShortcutUI(settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT);
     }
   }
 
@@ -1511,6 +1585,7 @@ class App {
   }
 
   private render(): void {
+    this.stopShortcutRecording(false);
     const state = store.getState();
 
     // Schedule post-render setup after DOM updates
@@ -2031,7 +2106,31 @@ class App {
                 id="autostart-toggle"
                 class="checkbox"
               />
-            </label>`
+            </label>
+            <div class="divider"></div>
+            <div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.globalShortcut')}</span>
+                <span class="text-xs text-white/40 block">${t('settings.globalShortcutHint')}</span>
+                <div id="shortcut-display" class="flex items-center gap-1 flex-wrap text-xs text-white/40 mt-2">
+                  ${this.renderShortcutKeycaps(settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT)}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  id="btn-reset-shortcut"
+                  class="btn btn-ghost text-xs shrink-0 ${(settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT) === DEFAULT_GLOBAL_SHORTCUT ? 'hidden' : ''}"
+                  style="padding: 0.4rem 0.65rem; font-size: 0.75rem;"
+                >${t('settings.shortcutReset')}</button>
+                <button
+                  type="button"
+                  id="btn-record-shortcut"
+                  class="btn btn-secondary text-xs shrink-0"
+                  style="padding: 0.4rem 0.75rem; font-size: 0.75rem;"
+                >${t('settings.shortcutChange')}</button>
+              </div>
+            </div>`
                 : ''
             }
           </div>
@@ -2615,17 +2714,182 @@ class App {
     `;
   }
 
+  private formatShortcutParts(shortcut: string): string[] {
+    if (!shortcut.trim()) return [];
+    const mac = isMac();
+    return shortcut
+      .split('+')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+      .map((part) => {
+        const lower = part.toLowerCase();
+        if (lower === 'commandorcontrol' || lower === 'cmdorctrl') return mac ? '⌘' : 'Ctrl';
+        if (lower === 'super' || lower === 'command' || lower === 'cmd') return '⌘';
+        if (lower === 'control' || lower === 'ctrl') return 'Ctrl';
+        if (lower === 'alt' || lower === 'option') return mac ? '⌥' : 'Alt';
+        if (lower === 'shift') return mac ? '⇧' : 'Shift';
+        if (lower in KEY_DISPLAY_LABELS) return KEY_DISPLAY_LABELS[lower];
+        const keyMatch = /^key([a-z])$/i.exec(part);
+        if (keyMatch) return keyMatch[1].toUpperCase();
+        const digitMatch = /^digit([0-9])$/i.exec(part);
+        if (digitMatch) return digitMatch[1];
+        return part.toUpperCase();
+      });
+  }
+
+  private renderShortcutKeycaps(shortcut: string): string {
+    if (!shortcut.trim()) {
+      return `<span class="text-xs text-white/40">${t('settings.shortcutDisabled')}</span>`;
+    }
+    const parts = this.formatShortcutParts(shortcut);
+    if (parts.length === 0) {
+      return `<span class="text-xs text-white/40">${t('settings.shortcutDisabled')}</span>`;
+    }
+    return parts.map((part) => `<kbd class="shortcut-kbd">${escapeHtml(part)}</kbd>`).join('+');
+  }
+
+  private keyboardEventToShortcut(e: KeyboardEvent): string | null {
+    if (MODIFIER_CODES.has(e.code)) {
+      return null;
+    }
+
+    const modifiers: string[] = [];
+    if (isMac()) {
+      if (e.metaKey) modifiers.push('CommandOrControl');
+      if (e.ctrlKey) modifiers.push('Control');
+    } else {
+      if (e.ctrlKey) modifiers.push('CommandOrControl');
+      if (e.metaKey) modifiers.push('Super');
+    }
+    if (e.altKey) modifiers.push('Alt');
+    if (e.shiftKey) modifiers.push('Shift');
+
+    if (modifiers.length === 0) {
+      return null;
+    }
+
+    let key: string | null = null;
+    const keyMatch = /^Key([A-Z])$/.exec(e.code);
+    if (keyMatch) {
+      key = keyMatch[1];
+    } else {
+      const digitMatch = /^Digit([0-9])$/.exec(e.code);
+      if (digitMatch) {
+        key = digitMatch[1];
+      } else if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+        key = e.code;
+      } else if (e.code in CODE_TO_KEY) {
+        key = CODE_TO_KEY[e.code];
+      }
+    }
+
+    if (!key) {
+      return null;
+    }
+
+    return [...modifiers, key].join('+');
+  }
+
+  private startShortcutRecording(): void {
+    this.stopShortcutRecording(false);
+
+    const display = document.getElementById('shortcut-display');
+    if (display) {
+      display.innerHTML = `<span class="text-xs text-teal-400 animate-pulse">${t('settings.shortcutRecording')}</span>`;
+    }
+    const recordBtn = document.getElementById('btn-record-shortcut');
+    if (recordBtn) {
+      recordBtn.textContent = t('common.cancel');
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.code === 'Escape' || e.key === 'Escape') {
+        this.stopShortcutRecording();
+        return;
+      }
+
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        this.stopShortcutRecording(false);
+        void this.saveGlobalShortcut('');
+        return;
+      }
+
+      if (MODIFIER_CODES.has(e.code)) {
+        return;
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        store.addToast(t('settings.shortcutNeedModifier'), 'info');
+        return;
+      }
+
+      const combo = this.keyboardEventToShortcut(e);
+      if (!combo) {
+        return;
+      }
+
+      this.stopShortcutRecording(false);
+      void this.saveGlobalShortcut(combo);
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    this.shortcutRecordingCleanup = () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }
+
+  private stopShortcutRecording(restoreDisplay = true): void {
+    if (this.shortcutRecordingCleanup) {
+      this.shortcutRecordingCleanup();
+      this.shortcutRecordingCleanup = null;
+    }
+    if (restoreDisplay) {
+      const current = store.get('settings').global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT;
+      this.syncShortcutUI(current);
+    }
+    const recordBtn = document.getElementById('btn-record-shortcut');
+    if (recordBtn) {
+      recordBtn.textContent = t('settings.shortcutChange');
+    }
+  }
+
+  private syncShortcutUI(shortcut: string): void {
+    const display = document.getElementById('shortcut-display');
+    if (display && !this.shortcutRecordingCleanup) {
+      display.innerHTML = this.renderShortcutKeycaps(shortcut);
+    }
+    const resetBtn = document.getElementById('btn-reset-shortcut');
+    if (resetBtn) {
+      resetBtn.classList.toggle('hidden', shortcut === DEFAULT_GLOBAL_SHORTCUT);
+    }
+  }
+
+  private async saveGlobalShortcut(shortcut: string): Promise<void> {
+    const oldSettings = store.get('settings');
+    const previousShortcut = oldSettings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT;
+    this.syncShortcutUI(shortcut);
+    const settings = { ...oldSettings, global_shortcut: shortcut };
+    try {
+      await commands.updateSettings(settings);
+      store.set('settings', settings);
+    } catch (error) {
+      this.syncShortcutUI(previousShortcut);
+      store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+    }
+  }
+
   private renderClipboardEmptyState(): string {
-    const shortcutHint = isDesktop()
-      ? `<p class="text-white/25 text-[11px] mt-3">
-          <kbd class="shortcut-kbd">${isMac() ? '⌘' : 'Ctrl'}</kbd>
-          <span class="text-white/20">+</span>
-          <kbd class="shortcut-kbd">Shift</kbd>
-          <span class="text-white/20">+</span>
-          <kbd class="shortcut-kbd">D</kbd>
+    const parts = this.formatShortcutParts(store.get('settings').global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT);
+    const shortcutHint =
+      isDesktop() && parts.length > 0
+        ? `<p class="text-white/25 text-[11px] mt-3">
+          ${parts.map((part) => `<kbd class="shortcut-kbd">${escapeHtml(part)}</kbd>`).join('\n          <span class="text-white/20">+</span>\n          ')}
           <span class="ml-1.5">${t('dashboard.shortcutHint')}</span>
         </p>`
-      : '';
+        : '';
 
     return `
       <div class="empty-state text-center py-12">
