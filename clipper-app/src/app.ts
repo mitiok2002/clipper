@@ -1182,6 +1182,11 @@ class App {
             : { ...oldSettings, screenshots_folder: (target as HTMLSelectElement).value };
         if (target.id === 'send-screenshots-toggle') {
           document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
+        } else {
+          const folderDisplay = document.getElementById('screenshots-folder-display');
+          if (folderDisplay) {
+            folderDisplay.textContent = settings.screenshots_folder || 'Pictures/Screenshots/';
+          }
         }
         try {
           await commands.updateSettings(settings);
@@ -1199,6 +1204,10 @@ class App {
               ?.classList.toggle('hidden', !oldSettings.send_new_screenshots);
           } else {
             (target as HTMLSelectElement).value = oldSettings.screenshots_folder;
+            const folderDisplay = document.getElementById('screenshots-folder-display');
+            if (folderDisplay) {
+              folderDisplay.textContent = oldSettings.screenshots_folder || 'Pictures/Screenshots/';
+            }
           }
         }
         return;
@@ -1633,6 +1642,14 @@ class App {
       const screenshotTargetSelect = document.getElementById('screenshot-target-select') as HTMLSelectElement | null;
       if (screenshotTargetSelect) {
         screenshotTargetSelect.value = settings.screenshot_target || 'clipboard';
+      }
+      const screenshotsFolderDisplay = document.getElementById('screenshots-folder-display');
+      if (screenshotsFolderDisplay) {
+        screenshotsFolderDisplay.textContent = settings.screenshots_folder || 'Pictures/Screenshots/';
+      }
+      const screenshotsFolderSelect = document.getElementById('screenshots-folder-select') as HTMLSelectElement | null;
+      if (screenshotsFolderSelect && settings.screenshots_folder) {
+        screenshotsFolderSelect.value = settings.screenshots_folder;
       }
       document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
       document.getElementById('received-files-row')?.classList.toggle('hidden', !settings.accept_files);
@@ -2111,8 +2128,8 @@ class App {
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.clipboard')}</h2>
           </div>
           <div class="card overflow-hidden">
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.syncImages')}</span>
                 <span class="text-xs text-white/40">${t('settings.syncImagesHint')}</span>
               </div>
@@ -2124,18 +2141,20 @@ class App {
               />
             </label>
             <div class="divider"></div>
-            <div class="p-4">
-              <span class="text-sm text-white/70 block">${t('settings.imageCompression')}</span>
-              <span class="text-xs text-white/40 block mb-2.5">${t('settings.imageCompressionHint')}</span>
-              <select id="image-compression-select" class="select w-full">
+            <div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.imageCompression')}</span>
+                <span class="text-xs text-white/40 block">${t('settings.imageCompressionHint')}</span>
+              </div>
+              <select id="image-compression-select" class="select select-compact shrink-0">
                 <option value="off" ${settings.image_compression === 'off' ? 'selected' : ''}>${t('settings.imageCompression.off')}</option>
                 <option value="balanced" ${settings.image_compression === 'balanced' ? 'selected' : ''}>${t('settings.imageCompression.balanced')}</option>
                 <option value="strong" ${settings.image_compression === 'strong' ? 'selected' : ''}>${t('settings.imageCompression.strong')}</option>
               </select>
             </div>
             <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.syncClear')}</span>
                 <span class="text-xs text-white/40">${t('settings.syncClearHint')}</span>
               </div>
@@ -2147,17 +2166,19 @@ class App {
               />
             </label>
             <div class="divider"></div>
-            <div class="flex items-center justify-between p-4">
-              <span class="text-sm text-white/70">${t('settings.historyLimit')}</span>
-              <select id="history-limit-select" class="select">
+            <div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70">${t('settings.historyLimit')}</span>
+              </div>
+              <select id="history-limit-select" class="select select-compact shrink-0">
                 <option value="25" ${settings.clipboard_history_limit === 25 ? 'selected' : ''}>25 ${formatItemUnit(25)}</option>
                 <option value="50" ${settings.clipboard_history_limit === 50 ? 'selected' : ''}>50 ${formatItemUnit(50)}</option>
                 <option value="100" ${settings.clipboard_history_limit === 100 ? 'selected' : ''}>100 ${formatItemUnit(100)}</option>
               </select>
             </div>
             <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.keepHistory')}</span>
                 <span class="text-xs text-white/40">${t('settings.keepHistoryHint')}</span>
               </div>
@@ -2182,8 +2203,8 @@ class App {
           <div class="card overflow-hidden">
             ${
               isAndroid()
-                ? `<label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+                ? `<label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.sendScreenshots')}</span>
                 <span class="text-xs text-white/40">${t('settings.sendScreenshotsHint')}</span>
               </div>
@@ -2196,29 +2217,34 @@ class App {
             </label>
             <div id="screenshot-options" class="${settings.send_new_screenshots ? '' : 'hidden'}">
               <div class="divider"></div>
-              <div class="p-4">
-                <span class="text-sm text-white/70 block">${t('settings.screenshotTarget')}</span>
-                <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenshotTargetHint')}</span>
-                <select id="screenshot-target-select" class="select w-full">
+              <div class="flex items-center justify-between p-4 gap-3">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.screenshotTarget')}</span>
+                  <span class="text-xs text-white/40 block">${t('settings.screenshotTargetHint')}</span>
+                </div>
+                <select id="screenshot-target-select" class="select select-compact shrink-0">
                   <option value="clipboard" ${(settings.screenshot_target || 'clipboard') === 'clipboard' ? 'selected' : ''}>${t('settings.screenshotTarget.clipboard')}</option>
                   <option value="file" ${settings.screenshot_target === 'file' ? 'selected' : ''}>${t('settings.screenshotTarget.file')}</option>
                   <option value="both" ${settings.screenshot_target === 'both' ? 'selected' : ''}>${t('settings.screenshotTarget.both')}</option>
                 </select>
               </div>
               <div class="divider"></div>
-              <div class="p-4">
-                <span class="text-sm text-white/70 block">${t('settings.screenshotFolder')}</span>
-                <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenshotFolderHint')}</span>
-                <select id="screenshots-folder-select" class="select w-full">
-                  ${this.mediaFolderOptions(settings.screenshots_folder)}
-                </select>
+              <div class="flex items-center justify-between p-4 gap-3">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.screenshotFolder')}</span>
+                  <span id="screenshots-folder-display" class="text-xs text-white/40 block truncate mt-0.5">${escapeHtml(settings.screenshots_folder || 'Pictures/Screenshots/')}</span>
+                </div>
+                <div class="relative shrink-0">
+                  <span class="btn btn-secondary text-xs inline-flex items-center gap-1 pointer-events-none" style="padding: 0.4rem 0.75rem; font-size: 0.75rem;">${t('settings.chooseFolder')}</span>
+                  <select id="screenshots-folder-select" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" aria-label="${t('settings.screenshotFolder')}">${this.mediaFolderOptions(settings.screenshots_folder)}</select>
+                </div>
               </div>
             </div>
             <div class="divider"></div>`
                 : ''
             }
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.acceptFiles')}</span>
                 <span class="text-xs text-white/40">${isDesktop() ? t('settings.acceptFilesHintDesktop') : t('settings.acceptFilesHint')}</span>
               </div>
@@ -2260,17 +2286,21 @@ class App {
                       ? t('settings.screenLock.biometricMac')
                       : t('settings.screenLock.biometricMobile');
                     return `<div class="p-4">
-              <span class="text-sm text-white/70 block">${t('settings.screenLock')}</span>
-              <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenLockHint')}</span>
-              <select id="screen-lock-mode-select" class="select w-full">
-                <option value="off" ${currentLockMode === 'off' ? 'selected' : ''}>${t('settings.screenLock.off')}</option>
-                ${
-                  biometricAvailable || currentLockMode === 'biometric'
-                    ? `<option value="biometric" ${currentLockMode === 'biometric' ? 'selected' : ''}>${biometricLabel}</option>`
-                    : ''
-                }
-                <option value="pin" ${currentLockMode === 'pin' ? 'selected' : ''}>${t('settings.screenLock.pin')}</option>
-              </select>
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.screenLock')}</span>
+                  <span class="text-xs text-white/40 block">${t('settings.screenLockHint')}</span>
+                </div>
+                <select id="screen-lock-mode-select" class="select select-compact shrink-0">
+                  <option value="off" ${currentLockMode === 'off' ? 'selected' : ''}>${t('settings.screenLock.off')}</option>
+                  ${
+                    biometricAvailable || currentLockMode === 'biometric'
+                      ? `<option value="biometric" ${currentLockMode === 'biometric' ? 'selected' : ''}>${biometricLabel}</option>`
+                      : ''
+                  }
+                  <option value="pin" ${currentLockMode === 'pin' ? 'selected' : ''}>${t('settings.screenLock.pin')}</option>
+                </select>
+              </div>
               <div id="screen-lock-pin-panel" class="hidden mt-3 space-y-2.5">
                 <div id="screen-lock-current-pin-wrap" class="hidden">
                   <input
@@ -2334,10 +2364,12 @@ class App {
             ${
               !this.hasWindowLock()
                 ? ''
-                : `<div class="p-4">
-              <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
-              <span class="text-xs text-white/40 block mb-2.5">${t('settings.lockWindowHint')}</span>
-              <select id="auto-lock-select" class="select w-full">
+                : `<div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
+                <span class="text-xs text-white/40 block">${t('settings.lockWindowHint')}</span>
+              </div>
+              <select id="auto-lock-select" class="select select-compact shrink-0">
                 <option value="0" ${settings.auto_lock_minutes === 0 ? 'selected' : ''}>${t('settings.autoLock.never')}</option>
                 <option value="1" ${settings.auto_lock_minutes === 1 ? 'selected' : ''}>1 ${formatMinuteUnit(1)}</option>
                 <option value="5" ${settings.auto_lock_minutes === 5 ? 'selected' : ''}>5 ${formatMinuteUnit(5)}</option>
@@ -2347,8 +2379,8 @@ class App {
               </select>
             </div>
             <div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.unlockAtStartup')}</span>
                 <span class="text-xs text-white/40">${t('settings.unlockAtStartupHint', { storage: isAndroid() ? t('security.androidKeystore') : t('security.systemKeychain') })}</span>
               </div>
@@ -2361,8 +2393,8 @@ class App {
             </label>
             <div class="divider"></div>`
             }
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.skipPasswords')}</span>
                 <span class="text-xs text-white/40">${t('settings.skipPasswordsHint')}</span>
               </div>
@@ -2397,10 +2429,12 @@ class App {
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.system')}</h2>
           </div>
           <div class="card overflow-hidden">
-            <div class="p-4">
-              <span class="text-sm text-white/70 block">${t('settings.language')}</span>
-              <span class="text-xs text-white/40 block mb-2.5">${t('settings.languageHint')}</span>
-              <select id="language-select" class="select w-full">
+            <div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.language')}</span>
+                <span class="text-xs text-white/40 block">${t('settings.languageHint')}</span>
+              </div>
+              <select id="language-select" class="select select-compact shrink-0">
                 <option value="system" ${(settings.language || 'system') === 'system' ? 'selected' : ''}>${t('settings.language.system')}</option>
                 <option value="en" ${settings.language === 'en' ? 'selected' : ''}>${t('settings.language.en')}</option>
                 <option value="ru" ${settings.language === 'ru' ? 'selected' : ''}>${t('settings.language.ru')}</option>
@@ -2409,8 +2443,8 @@ class App {
             ${
               isDesktop()
                 ? `<div class="divider"></div>
-            <label class="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition-colors">
-              <div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
                 <span class="text-sm text-white/70 block">${t('settings.launchAtLogin')}</span>
                 <span class="text-xs text-white/40">${t('settings.launchAtLoginHint')}</span>
               </div>

@@ -128,7 +128,7 @@ export const ru: Record<TranslationKey, string> = {
   'settings.screenLock.off': 'Выкл',
   'settings.screenLock.pin': 'PIN-код',
   'settings.screenLock.biometricMac': 'Touch ID',
-  'settings.screenLock.biometricMobile': 'Отпечаток (биометрия)',
+  'settings.screenLock.biometricMobile': 'Отпечаток',
   'settings.screenLock.currentPin': 'Текущий PIN',
   'settings.screenLock.newPin': 'Новый PIN (4–8 цифр)',
   'settings.screenLock.confirmPin': 'Повторите PIN',

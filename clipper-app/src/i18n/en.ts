@@ -126,7 +126,7 @@ export const en = {
   'settings.screenLock.off': 'Off',
   'settings.screenLock.pin': 'PIN code',
   'settings.screenLock.biometricMac': 'Touch ID',
-  'settings.screenLock.biometricMobile': 'Fingerprint / Biometrics',
+  'settings.screenLock.biometricMobile': 'Biometrics',
   'settings.screenLock.currentPin': 'Current PIN',
   'settings.screenLock.newPin': 'New PIN (4–8 digits)',
   'settings.screenLock.confirmPin': 'Confirm PIN',
