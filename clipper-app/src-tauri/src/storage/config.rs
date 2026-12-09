@@ -5,6 +5,16 @@ use super::peers::get_data_dir;
 use crate::clipboard::compress::ImageCompression;
 use crate::error::Result;
 
+/// Screen lock mode protecting the app UI while sync continues in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenLockMode {
+    #[default]
+    Off,
+    Pin,
+    Biometric,
+}
+
 /// Where newly captured Android screenshots should be delivered on paired devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -77,6 +87,11 @@ pub struct AppSettings {
     pub theme: String,
     /// Global shortcut to toggle the window (empty disables it).
     pub global_shortcut: String,
+    /// App screen lock mode (PIN or biometric) on top of an open vault.
+    pub screen_lock_mode: ScreenLockMode,
+    /// Argon2id hash of the screen lock PIN ("salt_hex:hash_hex"). Never serialized to frontend.
+    #[serde(skip_serializing)]
+    pub screen_lock_pin_hash: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -106,6 +121,8 @@ impl Default for AppSettings {
             language: "system".to_string(),
             theme: "system".to_string(),
             global_shortcut: "CommandOrControl+Shift+D".to_string(),
+            screen_lock_mode: ScreenLockMode::Off,
+            screen_lock_pin_hash: None,
         }
     }
 }
@@ -146,9 +163,20 @@ pub fn load_settings() -> Result<AppSettings> {
     Ok(settings)
 }
 
+fn serialize_settings_for_disk(settings: &AppSettings) -> Result<String> {
+    let mut value = serde_json::to_value(settings)?;
+    if let (Some(map), Some(ref hash)) = (value.as_object_mut(), &settings.screen_lock_pin_hash) {
+        map.insert(
+            "screen_lock_pin_hash".to_string(),
+            serde_json::Value::String(hash.clone()),
+        );
+    }
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
     let path = get_settings_path()?;
-    let content = serde_json::to_string_pretty(settings)?;
+    let content = serialize_settings_for_disk(settings)?;
     std::fs::write(&path, content)?;
     Ok(())
 }
@@ -255,5 +283,45 @@ mod tests {
             serde_json::from_str(r#"{"global_shortcut":""}"#)
                 .expect("deserialize empty global_shortcut");
         assert_eq!(empty.global_shortcut, "");
+    }
+
+    #[test]
+    fn default_screen_lock_is_off_and_none() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.screen_lock_mode, ScreenLockMode::Off);
+        assert_eq!(settings.screen_lock_pin_hash, None);
+    }
+
+    #[test]
+    fn deserialize_without_screen_lock_defaults_to_off() {
+        let json = r#"{"device_name":"TestDevice","auto_sync_enabled":true}"#;
+        let settings: AppSettings = serde_json::from_str(json).expect("deserialize old settings");
+        assert_eq!(settings.screen_lock_mode, ScreenLockMode::Off);
+        assert_eq!(settings.screen_lock_pin_hash, None);
+    }
+
+    #[test]
+    fn deserialize_explicit_screen_lock_modes_and_skip_serializing_hash() {
+        let pin: AppSettings = serde_json::from_str(
+            r#"{"screen_lock_mode":"pin","screen_lock_pin_hash":"abcd:1234"}"#,
+        )
+        .expect("deserialize pin screen lock");
+        assert_eq!(pin.screen_lock_mode, ScreenLockMode::Pin);
+        assert_eq!(pin.screen_lock_pin_hash.as_deref(), Some("abcd:1234"));
+
+        let serialized = serde_json::to_string(&pin).expect("serialize settings for frontend");
+        assert!(!serialized.contains("screen_lock_pin_hash"));
+        assert!(!serialized.contains("abcd:1234"));
+        assert!(serialized.contains(r#""screen_lock_mode":"pin""#));
+
+        let bio: AppSettings =
+            serde_json::from_str(r#"{"screen_lock_mode":"biometric"}"#).expect("deserialize biometric");
+        assert_eq!(bio.screen_lock_mode, ScreenLockMode::Biometric);
+        assert_eq!(bio.screen_lock_pin_hash, None);
+
+        let on_disk = serialize_settings_for_disk(&pin).expect("serialize settings for disk");
+        let reloaded: AppSettings = serde_json::from_str(&on_disk).expect("reload disk settings");
+        assert_eq!(reloaded.screen_lock_mode, ScreenLockMode::Pin);
+        assert_eq!(reloaded.screen_lock_pin_hash.as_deref(), Some("abcd:1234"));
     }
 }

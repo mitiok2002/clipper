@@ -143,6 +143,13 @@ class ClipperSyncService : Service() {
             instance?.sendJson(json)
         }
 
+        /** Result from [BiometricAuthActivity]: whether authentication succeeded. */
+        fun onBiometricResult(ok: Boolean, error: String?) {
+            val json = JSONObject().put("t", "biometricresult").put("ok", ok)
+            if (error != null) json.put("error", error)
+            instance?.sendJson(json)
+        }
+
         fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
     }
 
@@ -285,6 +292,11 @@ class ClipperSyncService : Service() {
                 socket = s
                 output = s.outputStream
                 Log.i(TAG, "Connected to Rust core")
+                sendJson(
+                    JSONObject()
+                        .put("t", "biometric")
+                        .put("available", BiometricAuthActivity.isAvailable(this)),
+                )
                 val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                 while (running) {
                     val line = reader.readLine() ?: break
@@ -328,6 +340,15 @@ class ClipperSyncService : Service() {
             )
             "pickfolder" -> mainHandler.post {
                 if (!FolderPickerActivity.start(this)) onFolderPicked(null)
+            }
+            "biometricauth" -> {
+                val title = msg.optString("title", "Clipper")
+                val subtitle = msg.optString("subtitle", "")
+                mainHandler.post {
+                    if (!BiometricAuthActivity.start(this, title, subtitle)) {
+                        onBiometricResult(false, "Cannot launch biometric prompt")
+                    }
+                }
             }
             "savefile" -> {
                 val staged = File(msg.optString("path"))

@@ -56,6 +56,7 @@ export interface AppState {
   vaultStatus: VaultStatus;
   secretStorageStatus: SecretStorageStatus | null;
   vaultAuthMethod: AuthMethod | null;
+  biometricAvailable: boolean;
 
   // Onboarding state
   onboardingStep: OnboardingStep;
@@ -102,6 +103,7 @@ class Store {
         keep_history: true,
         clipboard_poll_interval_ms: 500,
         auth_method: null,
+        screen_lock_mode: 'off',
         hide_clipboard_content: false,
         auto_lock_minutes: 0,
         remember_unlock: true,
@@ -127,6 +129,7 @@ class Store {
       vaultStatus: 'NotSetup',
       secretStorageStatus: null,
       vaultAuthMethod: null,
+      biometricAvailable: false,
       // Onboarding state
       onboardingStep: null,
       onboardingDeviceName: '',

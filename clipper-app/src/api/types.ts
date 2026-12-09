@@ -56,6 +56,12 @@ export interface PairingSession {
 // Vault types
 export type VaultStatus = 'NotSetup' | 'Locked' | 'Unlocked';
 export type AuthMethod = 'pin' | 'secure_storage' | 'secure_storage_with_pin' | 'device';
+export type ScreenLockMode = 'off' | 'pin' | 'biometric';
+
+export interface ScreenLockInfo {
+  mode: ScreenLockMode;
+  biometric_available: boolean;
+}
 
 // Secure storage types (from tauri-plugin-clipper-secret)
 export type SecretStorageMethod =
@@ -95,6 +101,8 @@ export interface AppSettings {
   clipboard_poll_interval_ms: number;
   /** Authentication method for vault access ('pin', 'secure_storage', or 'secure_storage_with_pin') */
   auth_method: AuthMethod | null;
+  /** Optional screen lock mode ('off', 'pin', or 'biometric') */
+  screen_lock_mode: ScreenLockMode;
   /** Whether to hide clipboard content in the UI (privacy mode) */
   hide_clipboard_content: boolean;
   /** Auto-lock timeout in minutes. 0 means never auto-lock */

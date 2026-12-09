@@ -94,6 +94,18 @@ enum Message {
         #[serde(default)]
         uri: Option<String>,
     },
+    /// Whether Android biometric hardware is enrolled and ready.
+    Biometric { available: bool },
+    /// Ask the service to launch Android BiometricPrompt.
+    #[serde(rename = "biometricauth")]
+    BiometricAuth { title: String, subtitle: String },
+    /// Result of the Android BiometricPrompt authentication.
+    #[serde(rename = "biometricresult")]
+    BiometricResult {
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
 }
 
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
@@ -101,6 +113,37 @@ static MEDIA_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Pending oneshot waiting for the user to pick a folder via SAF.
 static FOLDER_PICKER: Mutex<Option<tokio::sync::oneshot::Sender<Option<String>>>> = Mutex::new(None);
+
+/// Whether Android biometric authentication is available as reported by ClipperSyncService.
+static BIOMETRIC_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending oneshot waiting for Android BiometricPrompt completion.
+static BIOMETRIC_AUTH: Mutex<Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>> =
+    Mutex::new(None);
+
+pub fn is_biometric_available() -> bool {
+    BIOMETRIC_AVAILABLE.load(Ordering::SeqCst)
+}
+
+pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut guard = BIOMETRIC_AUTH.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            let _ = prev.send(Err("Authentication cancelled".to_string()));
+        }
+        *guard = Some(tx);
+    }
+    if !send(Message::BiometricAuth {
+        title: "Clipper".into(),
+        subtitle: reason.into(),
+    }) {
+        *BIOMETRIC_AUTH.lock().unwrap() = None;
+        return Err("Sync service is not connected".to_string());
+    }
+    rx.await
+        .map_err(|_| "Biometric authentication was cancelled".to_string())?
+}
 
 pub async fn pick_folder() -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -329,6 +372,9 @@ pub async fn start(
                 }
             }
             bridge.connected.store(false, Ordering::SeqCst);
+            if let Some(tx) = BIOMETRIC_AUTH.lock().unwrap().take() {
+                let _ = tx.send(Err("Sync service disconnected".to_string()));
+            }
             info!("Android sync service disconnected");
         }
     });
@@ -364,6 +410,21 @@ async fn handle_incoming(
         Ok(Message::FolderPicked { uri }) => {
             if let Some(tx) = FOLDER_PICKER.lock().unwrap().take() {
                 let _ = tx.send(uri);
+            }
+            return;
+        }
+        Ok(Message::Biometric { available }) => {
+            BIOMETRIC_AVAILABLE.store(available, Ordering::SeqCst);
+            return;
+        }
+        Ok(Message::BiometricResult { ok, error }) => {
+            if let Some(tx) = BIOMETRIC_AUTH.lock().unwrap().take() {
+                let res = if ok {
+                    Ok(())
+                } else {
+                    Err(error.unwrap_or_else(|| "Biometric authentication failed".to_string()))
+                };
+                let _ = tx.send(res);
             }
             return;
         }

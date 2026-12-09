@@ -10,6 +10,8 @@ import type {
   NetworkStatus,
   PairedPeer,
   PairingSession,
+  ScreenLockInfo,
+  ScreenLockMode,
   SecretStorageStatus,
   VaultStatus,
 } from './types';
@@ -202,6 +204,22 @@ export async function checkSecretStorageAvailability(): Promise<SecretStorageSta
  */
 export async function getVaultAuthMethod(): Promise<AuthMethod | null> {
   return invoke('get_vault_auth_method');
+}
+
+export async function getScreenLockInfo(): Promise<ScreenLockInfo> {
+  return invoke('get_screen_lock_info');
+}
+
+export async function configureScreenLock(
+  mode: ScreenLockMode,
+  currentPin?: string,
+  newPin?: string,
+): Promise<ScreenLockInfo> {
+  return invoke('configure_screen_lock', {
+    mode,
+    currentPin: currentPin ?? null,
+    newPin: newPin ?? null,
+  });
 }
 
 /**

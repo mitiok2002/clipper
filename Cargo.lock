@@ -820,6 +820,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "base64 0.23.1",
+ "block2",
  "chrono",
  "futures",
  "hex",

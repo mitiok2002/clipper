@@ -11,7 +11,7 @@ use crate::error::{ClipperError, Result};
 use crate::network::{DiscoveredPeer, NetworkCommand, NetworkStatus};
 use crate::security::{generate_pin, PairingSession, PairingState};
 use crate::state::AppState;
-use crate::storage::{save_settings, AppSettings, PairedPeer};
+use crate::storage::{save_settings, AppSettings, PairedPeer, ScreenLockMode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -516,17 +516,21 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings> {
 pub async fn update_settings(
     app_handle: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<()> {
     // Check if device name, remember_unlock, or global_shortcut changed
-    let (old_device_name, old_remember, old_shortcut) = {
+    let (old_device_name, old_remember, old_shortcut, old_lock_mode, old_pin_hash) = {
         let current = state.settings.read().await;
         (
             current.device_name.clone(),
             current.remember_unlock,
             current.global_shortcut.clone(),
+            current.screen_lock_mode,
+            current.screen_lock_pin_hash.clone(),
         )
     };
+    settings.screen_lock_mode = old_lock_mode;
+    settings.screen_lock_pin_hash = old_pin_hash;
     let name_changed = old_device_name != settings.device_name;
 
     if settings.global_shortcut != old_shortcut {
@@ -1005,6 +1009,55 @@ pub async fn unlock_vault(
         .as_ref()
         .is_some_and(|m| m.is_open());
 
+    if already_open {
+        let (mode, pin_hash, language) = {
+            let s = state.settings.read().await;
+            (
+                s.screen_lock_mode,
+                s.screen_lock_pin_hash.clone(),
+                s.language.clone(),
+            )
+        };
+        if mode != ScreenLockMode::Off {
+            match mode {
+                ScreenLockMode::Off => unreachable!(),
+                ScreenLockMode::Pin => {
+                    let pin = pin.ok_or_else(|| {
+                        ClipperError::InvalidInput("PIN is required".into())
+                    })?;
+                    let stored_hash = pin_hash.ok_or_else(|| {
+                        ClipperError::Storage("Screen lock PIN hash missing".into())
+                    })?;
+                    let valid = tauri::async_runtime::spawn_blocking(move || {
+                        crate::screen_lock::verify_pin(&pin, &stored_hash)
+                    })
+                    .await
+                    .map_err(|e| {
+                        ClipperError::Storage(format!("PIN verification task failed: {}", e))
+                    })?;
+                    if !valid {
+                        return Err(ClipperError::InvalidPin);
+                    }
+                }
+                ScreenLockMode::Biometric => {
+                    let reason = if language == "ru" {
+                        "Разблокировать Clipper"
+                    } else {
+                        "Unlock Clipper"
+                    };
+                    crate::screen_lock::authenticate_biometric(reason)
+                        .await
+                        .map_err(ClipperError::SecureStorage)?;
+                }
+            }
+            *state.vault_status.write().await = VaultStatus::Unlocked;
+            let _ = app_handle.emit("vault-status", VaultStatus::Unlocked);
+            crate::tray::refresh_tray_global();
+            info!("Window unlocked");
+            return Ok(());
+        }
+    }
+
     let mut manager = VaultManager::new();
     open_with_auth(&app_handle, &mut manager, auth_method, pin).await?;
 
@@ -1111,7 +1164,8 @@ pub async fn lock_vault(app_handle: AppHandle, state: State<'_, AppState>) -> Re
         .await
         .as_ref()
         .is_some_and(|m| m.is_open());
-    if !open || load_auth_method()? == Some(AuthMethod::Device) {
+    let has_screen_lock = state.settings.read().await.screen_lock_mode != ScreenLockMode::Off;
+    if !open || (!has_screen_lock && load_auth_method()? == Some(AuthMethod::Device)) {
         return Ok(());
     }
     let _ = state.flush_all_to_vault().await;
@@ -1120,6 +1174,118 @@ pub async fn lock_vault(app_handle: AppHandle, state: State<'_, AppState>) -> Re
     crate::tray::refresh_tray_global();
     info!("Window locked; sync keeps running");
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenLockInfo {
+    pub mode: ScreenLockMode,
+    pub biometric_available: bool,
+}
+
+#[tauri::command]
+pub async fn get_screen_lock_info(state: State<'_, AppState>) -> Result<ScreenLockInfo> {
+    let mode = state.settings.read().await.screen_lock_mode;
+    let biometric_available = crate::screen_lock::is_biometric_available();
+    Ok(ScreenLockInfo {
+        mode,
+        biometric_available,
+    })
+}
+
+#[tauri::command]
+pub async fn configure_screen_lock(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    mode: ScreenLockMode,
+    current_pin: Option<String>,
+    new_pin: Option<String>,
+) -> Result<ScreenLockInfo> {
+    let (old_mode, old_pin_hash, language) = {
+        let s = state.settings.read().await;
+        (
+            s.screen_lock_mode,
+            s.screen_lock_pin_hash.clone(),
+            s.language.clone(),
+        )
+    };
+
+    let mut already_authed_biometric = false;
+    match old_mode {
+        ScreenLockMode::Off => {}
+        ScreenLockMode::Pin => {
+            let pin = current_pin
+                .ok_or_else(|| ClipperError::InvalidInput("Current PIN is required".into()))?;
+            let stored_hash = old_pin_hash
+                .ok_or_else(|| ClipperError::Storage("Screen lock PIN hash missing".into()))?;
+            let valid = tauri::async_runtime::spawn_blocking(move || {
+                crate::screen_lock::verify_pin(&pin, &stored_hash)
+            })
+            .await
+            .map_err(|e| ClipperError::Storage(format!("PIN verification task failed: {}", e)))?;
+            if !valid {
+                return Err(ClipperError::InvalidPin);
+            }
+        }
+        ScreenLockMode::Biometric => {
+            let reason = if language == "ru" {
+                "Подтвердите личность для изменения блокировки экрана"
+            } else {
+                "Confirm your identity to change screen lock settings"
+            };
+            crate::screen_lock::authenticate_biometric(reason)
+                .await
+                .map_err(ClipperError::SecureStorage)?;
+            already_authed_biometric = true;
+        }
+    }
+
+    let new_hash = match mode {
+        ScreenLockMode::Off => None,
+        ScreenLockMode::Pin => {
+            let pin = new_pin
+                .ok_or_else(|| ClipperError::InvalidInput("New PIN is required".into()))?;
+            let hash =
+                tauri::async_runtime::spawn_blocking(move || crate::screen_lock::hash_pin(&pin))
+                    .await
+                    .map_err(|e| ClipperError::Storage(format!("PIN hashing task failed: {}", e)))?
+                    .map_err(ClipperError::InvalidInput)?;
+            Some(hash)
+        }
+        ScreenLockMode::Biometric => {
+            if !crate::screen_lock::is_biometric_available() {
+                return Err(ClipperError::NotSupported(
+                    "Biometric authentication is not available on this device".into(),
+                ));
+            }
+            if !already_authed_biometric {
+                let reason = if language == "ru" {
+                    "Подтвердите личность для включения биометрической блокировки"
+                } else {
+                    "Confirm your identity to enable biometric screen lock"
+                };
+                crate::screen_lock::authenticate_biometric(reason)
+                    .await
+                    .map_err(ClipperError::SecureStorage)?;
+            }
+            None
+        }
+    };
+
+    let updated = {
+        let mut s = state.settings.write().await;
+        s.screen_lock_mode = mode;
+        s.screen_lock_pin_hash = new_hash;
+        save_settings(&s)?;
+        s.clone()
+    };
+
+    let _ = app_handle.emit("settings-changed", &updated);
+    crate::tray::refresh_tray_global();
+
+    Ok(ScreenLockInfo {
+        mode,
+        biometric_available: crate::screen_lock::is_biometric_available(),
+    })
 }
 
 /// Reset the vault, destroying all encrypted data.
@@ -1185,6 +1351,16 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
     {
         let mut vault_status = state.vault_status.write().await;
         *vault_status = VaultStatus::NotSetup;
+    }
+    {
+        let mut settings = state.settings.write().await;
+        if settings.screen_lock_mode != ScreenLockMode::Off
+            || settings.screen_lock_pin_hash.is_some()
+        {
+            settings.screen_lock_mode = ScreenLockMode::Off;
+            settings.screen_lock_pin_hash = None;
+            let _ = save_settings(&settings);
+        }
     }
 
     // Emit vault status change

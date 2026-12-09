@@ -5,6 +5,7 @@ mod commands;
 mod error;
 mod files;
 mod network;
+pub mod screen_lock;
 mod security;
 mod state;
 mod storage;
@@ -185,6 +186,8 @@ pub fn run() {
             commands::get_file_offers,
             commands::respond_file_offer,
             commands::lock_vault,
+            commands::get_screen_lock_info,
+            commands::configure_screen_lock,
             commands::reset_vault,
             commands::flush_vault,
             // Share intent handling (Android)
@@ -401,6 +404,13 @@ async fn initialize_app(
     if vault_exists && (settings.remember_unlock || device_method) {
         if let Some(manager) = crate::vault::device_key::open(&app_handle).await {
             commands::finish_unlock(&state, manager).await;
+            if settings.screen_lock_mode != storage::ScreenLockMode::Off
+                && !settings.remember_unlock
+            {
+                *state.vault_status.write().await = VaultStatus::Locked;
+                sync_core::emit("vault-status", VaultStatus::Locked);
+                tray::refresh_tray_global();
+            }
             info!("Vault unlocked at launch with the device key; sync started");
             return Ok(());
         }

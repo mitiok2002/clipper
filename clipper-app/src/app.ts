@@ -24,6 +24,7 @@ import type {
   DiscoveredPeer,
   ImageCompression,
   PairedPeer,
+  ScreenLockMode,
   ScreenshotTarget,
   SecretStorageMethod,
 } from './api/types';
@@ -108,6 +109,75 @@ class App {
     }
   }
 
+  private hasWindowLock(): boolean {
+    return (store.get('settings').screen_lock_mode ?? 'off') !== 'off' || store.get('vaultAuthMethod') !== 'device';
+  }
+
+  private getLockScreenMethodLabel(): string {
+    const screenLockMode = store.get('settings').screen_lock_mode || 'off';
+    const authMethod = store.get('vaultAuthMethod');
+    const secretStorageStatus = store.get('secretStorageStatus');
+
+    if (screenLockMode === 'biometric') {
+      if (isMac()) return t('security.touchId');
+      if (isAndroid()) return t('security.biometric');
+      return this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+    }
+    if (authMethod === 'device') {
+      return t('security.deviceKey');
+    }
+    return this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+  }
+
+  private async refreshScreenLockInfo(): Promise<void> {
+    try {
+      const info = await commands.getScreenLockInfo();
+      const prevBiometric = store.get('biometricAvailable');
+      const prevMode = store.get('settings').screen_lock_mode;
+      if (prevBiometric !== info.biometric_available) {
+        store.set('biometricAvailable', info.biometric_available);
+      }
+      if (prevMode !== info.mode) {
+        store.update('settings', (s) => ({ ...s, screen_lock_mode: info.mode }));
+      }
+      if (
+        (prevBiometric !== info.biometric_available || prevMode !== info.mode) &&
+        store.get('currentView') === 'settings'
+      ) {
+        this.render();
+      }
+    } catch {
+      // Ignore if command is unavailable
+    }
+  }
+
+  private resetScreenLockPinPanel(revertSelect: boolean = false): void {
+    const panel = document.getElementById('screen-lock-pin-panel');
+    const currentWrap = document.getElementById('screen-lock-current-pin-wrap');
+    const newWrap = document.getElementById('screen-lock-new-pin-wrap');
+    const currentPinInput = document.getElementById('screen-lock-current-pin') as HTMLInputElement | null;
+    const newPinInput = document.getElementById('screen-lock-new-pin') as HTMLInputElement | null;
+    const confirmPinInput = document.getElementById('screen-lock-confirm-pin') as HTMLInputElement | null;
+    const errorEl = document.getElementById('screen-lock-error');
+
+    panel?.classList.add('hidden');
+    currentWrap?.classList.add('hidden');
+    newWrap?.classList.add('hidden');
+    if (currentPinInput) currentPinInput.value = '';
+    if (newPinInput) newPinInput.value = '';
+    if (confirmPinInput) confirmPinInput.value = '';
+    if (errorEl) {
+      errorEl.textContent = '';
+      errorEl.classList.add('hidden');
+    }
+    if (revertSelect) {
+      const select = document.getElementById('screen-lock-mode-select') as HTMLSelectElement | null;
+      if (select) {
+        select.value = store.get('settings').screen_lock_mode || 'off';
+      }
+    }
+  }
+
   async init(): Promise<void> {
     // Fetch app version from Tauri
     try {
@@ -146,6 +216,15 @@ class App {
         applyTheme(normalizedSettings.theme);
       } catch (settingsError) {
         console.error('Failed to load settings:', settingsError);
+      }
+
+      const screenLockInfo = await commands.getScreenLockInfo().catch(() => null);
+      if (screenLockInfo) {
+        store.set('biometricAvailable', screenLockInfo.biometric_available);
+        store.update('settings', (s) => ({
+          ...s,
+          screen_lock_mode: screenLockInfo.mode,
+        }));
       }
 
       // Only load full app data if vault is unlocked
@@ -449,6 +528,87 @@ class App {
         return;
       }
 
+      // Screen lock PIN panel: Cancel button
+      if (target.closest('#btn-screen-lock-cancel')) {
+        this.resetScreenLockPinPanel(true);
+        return;
+      }
+
+      // Screen lock PIN panel: Apply button
+      const screenLockApplyBtn = target.closest('#btn-screen-lock-apply') as HTMLButtonElement | null;
+      if (screenLockApplyBtn) {
+        const select = document.getElementById('screen-lock-mode-select') as HTMLSelectElement | null;
+        const oldMode: ScreenLockMode = store.get('settings').screen_lock_mode || 'off';
+        const nextMode = (select?.value || oldMode) as ScreenLockMode;
+        const currentPinInput = document.getElementById('screen-lock-current-pin') as HTMLInputElement | null;
+        const newPinInput = document.getElementById('screen-lock-new-pin') as HTMLInputElement | null;
+        const confirmPinInput = document.getElementById('screen-lock-confirm-pin') as HTMLInputElement | null;
+        const errorEl = document.getElementById('screen-lock-error');
+
+        const showError = (msg: string, focusEl?: HTMLInputElement | null) => {
+          if (errorEl) {
+            errorEl.textContent = msg;
+            errorEl.classList.remove('hidden');
+          }
+          focusEl?.focus();
+        };
+
+        let currentPin: string | undefined;
+        if (oldMode === 'pin') {
+          currentPin = currentPinInput?.value || '';
+          if (currentPin.length < 4) {
+            showError(t('lock.pinMinLength'), currentPinInput);
+            return;
+          }
+          if (currentPin.length > 8) {
+            showError(t('onboarding.pinLengthError'), currentPinInput);
+            return;
+          }
+          if (!/^\d+$/.test(currentPin)) {
+            showError(t('onboarding.pinDigitsError'), currentPinInput);
+            return;
+          }
+        }
+
+        let newPin: string | undefined;
+        if (nextMode === 'pin') {
+          newPin = newPinInput?.value || '';
+          const confirmPin = confirmPinInput?.value || '';
+          if (newPin.length < 4 || newPin.length > 8) {
+            showError(t('onboarding.pinLengthError'), newPinInput);
+            return;
+          }
+          if (!/^\d+$/.test(newPin)) {
+            showError(t('onboarding.pinDigitsError'), newPinInput);
+            return;
+          }
+          if (newPin !== confirmPin) {
+            showError(t('onboarding.pinMismatchError'), confirmPinInput);
+            return;
+          }
+        }
+
+        if (errorEl) {
+          errorEl.textContent = '';
+          errorEl.classList.add('hidden');
+        }
+
+        screenLockApplyBtn.disabled = true;
+        if (select) select.disabled = true;
+        try {
+          const info = await commands.configureScreenLock(nextMode, currentPin, newPin);
+          store.set('biometricAvailable', info.biometric_available);
+          store.update('settings', (s) => ({ ...s, screen_lock_mode: info.mode }));
+          store.addToast(t('settings.screenLock.saved'), 'success');
+          this.render();
+        } catch (error) {
+          screenLockApplyBtn.disabled = false;
+          if (select) select.disabled = false;
+          showError(getErrorMessage(error), oldMode === 'pin' ? currentPinInput : newPinInput);
+        }
+        return;
+      }
+
       // Lock vault button (header)
       const lockVaultBtn = target.closest('#btn-lock-vault') as HTMLButtonElement | null;
       if (lockVaultBtn) {
@@ -582,8 +742,7 @@ class App {
       const unlockSecureBtn = target.closest('#btn-unlock-secure') as HTMLButtonElement | null;
       if (unlockSecureBtn) {
         const errorEl = document.getElementById('lock-error');
-        const secretStorageStatus = store.get('secretStorageStatus');
-        const methodLabel = this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+        const methodLabel = this.getLockScreenMethodLabel();
 
         unlockSecureBtn.disabled = true;
         unlockSecureBtn.innerHTML = `${icon('loader', 18, 'animate-spin')}<span>${t('lock.unlocking')}</span>`;
@@ -866,6 +1025,16 @@ class App {
         const unlockBtn = document.getElementById('btn-unlock') as HTMLButtonElement | null;
         unlockBtn?.click();
       }
+      if (
+        (target.id === 'screen-lock-current-pin' ||
+          target.id === 'screen-lock-new-pin' ||
+          target.id === 'screen-lock-confirm-pin') &&
+        e.key === 'Enter'
+      ) {
+        e.preventDefault();
+        const applyBtn = document.getElementById('btn-screen-lock-apply') as HTMLButtonElement | null;
+        applyBtn?.click();
+      }
     });
 
     // Handle change events for settings (needs separate listener due to event type)
@@ -885,6 +1054,52 @@ class App {
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLSelectElement).value = oldSettings.language || 'system';
+        }
+        return;
+      }
+
+      // Screen lock mode select
+      if (target.id === 'screen-lock-mode-select') {
+        const select = target as HTMLSelectElement;
+        const oldMode: ScreenLockMode = store.get('settings').screen_lock_mode || 'off';
+        const nextMode = select.value as ScreenLockMode;
+
+        this.resetScreenLockPinPanel(false);
+
+        if (nextMode === oldMode) {
+          return;
+        }
+
+        if (oldMode !== 'pin' && nextMode !== 'pin') {
+          select.disabled = true;
+          try {
+            const info = await commands.configureScreenLock(nextMode);
+            store.set('biometricAvailable', info.biometric_available);
+            store.update('settings', (s) => ({ ...s, screen_lock_mode: info.mode }));
+            store.addToast(t('settings.screenLock.saved'), 'success');
+            this.render();
+          } catch (error) {
+            select.value = oldMode;
+            select.disabled = false;
+            store.addToast(getErrorMessage(error), 'error');
+          }
+          return;
+        }
+
+        const panel = document.getElementById('screen-lock-pin-panel');
+        const currentWrap = document.getElementById('screen-lock-current-pin-wrap');
+        const newWrap = document.getElementById('screen-lock-new-pin-wrap');
+        const currentPinInput = document.getElementById('screen-lock-current-pin') as HTMLInputElement | null;
+        const newPinInput = document.getElementById('screen-lock-new-pin') as HTMLInputElement | null;
+
+        panel?.classList.remove('hidden');
+        currentWrap?.classList.toggle('hidden', oldMode !== 'pin');
+        newWrap?.classList.toggle('hidden', nextMode !== 'pin');
+
+        if (oldMode === 'pin') {
+          currentPinInput?.focus();
+        } else {
+          newPinInput?.focus();
         }
         return;
       }
@@ -1299,19 +1514,25 @@ class App {
 
   private async loadInitialData(): Promise<void> {
     try {
-      const [deviceInfo, settings, pairedPeers, discoveredPeers, clipboardHistory] = await Promise.all([
+      const [deviceInfo, settings, pairedPeers, discoveredPeers, clipboardHistory, screenLockInfo] = await Promise.all([
         commands.getDeviceInfo(),
         commands.getSettings(),
         commands.getPairedPeers(),
         commands.getDiscoveredPeers(),
         commands.getClipboardHistory(),
+        commands.getScreenLockInfo().catch(() => null),
       ]);
+
+      if (screenLockInfo) {
+        store.set('biometricAvailable', screenLockInfo.biometric_available);
+      }
 
       const normalizedSettings = {
         ...store.get('settings'),
         ...settings,
         language: settings.language || 'system',
         theme: settings.theme || 'system',
+        screen_lock_mode: screenLockInfo?.mode ?? settings.screen_lock_mode ?? 'off',
         global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
       };
       store.set('deviceInfo', deviceInfo);
@@ -1338,7 +1559,12 @@ class App {
   }
 
   private setupStateSubscriptions(): void {
-    store.subscribe('currentView', () => this.render());
+    store.subscribe('currentView', (view) => {
+      if (view === 'settings') {
+        void this.refreshScreenLockInfo();
+      }
+      this.render();
+    });
     store.subscribe('discoveredPeers', () => this.renderPeersList());
     store.subscribe('pairedPeers', () => this.renderPeersList());
     store.subscribe('clipboardHistory', () => this.renderClipboardHistory());
@@ -1411,6 +1637,11 @@ class App {
       const receivedFilesDisplay = document.getElementById('received-files-display');
       if (receivedFilesDisplay) {
         receivedFilesDisplay.textContent = this.formatReceivedFilesDir(settings.received_files_dir ?? '');
+      }
+      const screenLockSelect = document.getElementById('screen-lock-mode-select') as HTMLSelectElement | null;
+      const screenLockPanel = document.getElementById('screen-lock-pin-panel');
+      if (screenLockSelect && (!screenLockPanel || screenLockPanel.classList.contains('hidden'))) {
+        screenLockSelect.value = settings.screen_lock_mode || 'off';
       }
       this.syncShortcutUI(settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT);
     }
@@ -1651,7 +1882,7 @@ class App {
               ${this.renderThemeSwitcher(state.settings.theme || 'system')}
               <!-- Lock Button with teal icon container styling -->
               ${
-                store.get('vaultAuthMethod') === 'device'
+                !this.hasWindowLock()
                   ? ''
                   : `<button id="btn-lock-vault" class="icon-container-teal hover:scale-105 transition-transform" style="width: 2.25rem; height: 2.25rem;" title="${t('header.lockWindow')}">
                 ${icon('lock', 16)}
@@ -2020,6 +2251,86 @@ class App {
           <div class="card overflow-hidden">
             ${
               store.get('vaultAuthMethod') === 'device'
+                ? (() => {
+                    const currentLockMode: ScreenLockMode = settings.screen_lock_mode || 'off';
+                    const biometricAvailable = store.get('biometricAvailable');
+                    const biometricLabel = isMac()
+                      ? t('settings.screenLock.biometricMac')
+                      : t('settings.screenLock.biometricMobile');
+                    return `<div class="p-4">
+              <span class="text-sm text-white/70 block">${t('settings.screenLock')}</span>
+              <span class="text-xs text-white/40 block mb-2.5">${t('settings.screenLockHint')}</span>
+              <select id="screen-lock-mode-select" class="select w-full">
+                <option value="off" ${currentLockMode === 'off' ? 'selected' : ''}>${t('settings.screenLock.off')}</option>
+                ${
+                  biometricAvailable || currentLockMode === 'biometric'
+                    ? `<option value="biometric" ${currentLockMode === 'biometric' ? 'selected' : ''}>${biometricLabel}</option>`
+                    : ''
+                }
+                <option value="pin" ${currentLockMode === 'pin' ? 'selected' : ''}>${t('settings.screenLock.pin')}</option>
+              </select>
+              <div id="screen-lock-pin-panel" class="hidden mt-3 space-y-2.5">
+                <div id="screen-lock-current-pin-wrap" class="hidden">
+                  <input
+                    id="screen-lock-current-pin"
+                    type="password"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    maxlength="8"
+                    autocomplete="current-password"
+                    class="input w-full text-center tracking-widest font-mono"
+                    placeholder="${t('settings.screenLock.currentPin')}"
+                  />
+                </div>
+                <div id="screen-lock-new-pin-wrap" class="hidden space-y-2">
+                  <input
+                    id="screen-lock-new-pin"
+                    type="password"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    maxlength="8"
+                    autocomplete="new-password"
+                    class="input w-full text-center tracking-widest font-mono"
+                    placeholder="${t('settings.screenLock.newPin')}"
+                  />
+                  <input
+                    id="screen-lock-confirm-pin"
+                    type="password"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    maxlength="8"
+                    autocomplete="new-password"
+                    class="input w-full text-center tracking-widest font-mono"
+                    placeholder="${t('settings.screenLock.confirmPin')}"
+                  />
+                </div>
+                <p id="screen-lock-error" class="text-xs text-red-400 hidden"></p>
+                <div class="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    id="btn-screen-lock-cancel"
+                    class="btn-secondary text-xs"
+                    style="padding: 0.4rem 0.75rem; font-size: 0.75rem;"
+                  >
+                    ${t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-screen-lock-apply"
+                    class="btn-primary text-xs"
+                    style="padding: 0.4rem 0.85rem; font-size: 0.75rem;"
+                  >
+                    ${t('settings.screenLock.save')}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="divider"></div>`;
+                  })()
+                : ''
+            }
+            ${
+              !this.hasWindowLock()
                 ? ''
                 : `<div class="p-4">
               <span class="text-sm text-white/70 block">${t('settings.lockWindow')}</span>
@@ -2169,14 +2480,14 @@ class App {
     const showResetConfirmation = store.get('showResetConfirmation');
     const deviceName = settings.device_name || t('lock.yourDevice');
     const authMethod = store.get('vaultAuthMethod');
-    const secretStorageStatus = store.get('secretStorageStatus');
+    const screenLockMode = settings.screen_lock_mode || 'off';
 
-    // Determine if we should use secure storage unlock
-    const useSecureStorage = authMethod === 'secure_storage' || authMethod === 'device';
-    const methodLabel =
-      authMethod === 'device'
-        ? t('security.deviceKey')
-        : this.getSecureStorageLabel(secretStorageStatus?.method ?? null);
+    // Determine whether to show PIN input or secure storage / biometric unlock
+    const usePinUnlock =
+      screenLockMode === 'pin' ||
+      (screenLockMode === 'off' && (authMethod === 'pin' || authMethod === 'secure_storage_with_pin'));
+    const useSecureStorage = !usePinUnlock;
+    const methodLabel = this.getLockScreenMethodLabel();
 
     // Render the appropriate unlock content based on auth method
     const unlockContent = useSecureStorage
@@ -2184,7 +2495,7 @@ class App {
           <!-- Secure Storage Unlock -->
           <div class="w-full max-w-xs mb-6 text-center">
             <p class="text-sm text-white/60 mb-4">${
-              authMethod === 'device'
+              authMethod === 'device' && screenLockMode !== 'biometric'
                 ? t('lock.deviceKeyUnavailable')
                 : t('lock.tapToUnlock', { method: escapeHtml(methodLabel) })
             }</p>
@@ -3114,8 +3425,8 @@ class App {
     const settings = store.get('settings');
     const vaultStatus = store.get('vaultStatus');
 
-    // Only set timer if auto-lock is enabled and vault is unlocked
-    if (settings.auto_lock_minutes > 0 && vaultStatus === 'Unlocked') {
+    // Only set timer if window lock is enabled, auto-lock is enabled, and vault is unlocked
+    if (this.hasWindowLock() && settings.auto_lock_minutes > 0 && vaultStatus === 'Unlocked') {
       const timeoutMs = settings.auto_lock_minutes * 60 * 1000;
       this.autoLockTimer = setTimeout(async () => {
         try {

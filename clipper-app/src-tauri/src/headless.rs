@@ -60,7 +60,8 @@ async fn boot(data_dir: PathBuf, key: Option<Zeroizing<Vec<u8>>>) {
         warn!("Background start: no data directory: {}", e);
         return;
     }
-    *state.settings.write().await = load_settings().unwrap_or_default();
+    let settings = load_settings().unwrap_or_default();
+    *state.settings.write().await = settings.clone();
 
     if !VaultManager::exists().unwrap_or(false) {
         info!("Background start: not set up yet");
@@ -76,6 +77,10 @@ async fn boot(data_dir: PathBuf, key: Option<Zeroizing<Vec<u8>>>) {
         return;
     }
     crate::commands::finish_unlock(state, manager).await;
+    if settings.screen_lock_mode != crate::storage::ScreenLockMode::Off && !settings.remember_unlock
+    {
+        *state.vault_status.write().await = crate::vault::VaultStatus::Locked;
+    }
     crate::mark_initialized();
     info!("Background start: vault unlocked, sync started without the UI");
 }
