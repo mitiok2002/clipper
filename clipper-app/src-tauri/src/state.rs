@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use tokio::sync::{mpsc, Notify, RwLock};
 use tracing::{debug, warn};
 
@@ -14,14 +14,28 @@ use crate::security::PairingSession;
 use crate::storage::{AppSettings, DeviceIdentity, PairedPeer};
 use crate::vault::{VaultManager, VaultStatus};
 
-/// Maximum number of messages to buffer per peer.
-/// Set to 1 for "latest only" behavior - sync only delivers the most recent message.
-pub const SYNC_MAX_BUFFER_SIZE: usize = 1;
+/// Maximum number of messages to buffer per peer (and maximum items returned per sync).
+pub const SYNC_MAX_BUFFER_SIZE: usize = 20;
 
-/// Time-to-live for buffered messages in seconds.
+/// Time-to-live for offline history sync in seconds (24 hours).
 /// Messages older than this are filtered out during sync.
-/// 5 minutes is sufficient for typical offline durations (app restart, mobile background).
-pub const SYNC_TTL_SECONDS: i64 = 60 * 5;
+pub const SYNC_TTL_SECONDS: i64 = 60 * 60 * 24;
+
+/// Maximum age in seconds for a synced item to overwrite the receiver's active OS clipboard.
+/// Older synced items are still added to history without overwriting the clipboard.
+pub const SYNC_CLIPBOARD_APPLY_TTL_SECONDS: i64 = 60 * 5;
+
+/// Returns true iff a synced message should also update the active OS clipboard:
+/// it must be within `SYNC_CLIPBOARD_APPLY_TTL_SECONDS` of `now` and strictly newer
+/// than `latest_history_timestamp` (if any).
+pub fn should_apply_synced_to_clipboard(
+    msg_timestamp: DateTime<Utc>,
+    now: DateTime<Utc>,
+    latest_history_timestamp: Option<DateTime<Utc>>,
+) -> bool {
+    now.signed_duration_since(msg_timestamp) < Duration::seconds(SYNC_CLIPBOARD_APPLY_TTL_SECONDS)
+        && latest_history_timestamp.is_none_or(|latest| msg_timestamp > latest)
+}
 
 /// Clipboard content received while app was in background (Android)
 #[derive(Debug, Clone)]
@@ -192,6 +206,7 @@ impl AppState {
     pub async fn store_buffered_message(&self, peer_id: &str, message: ClipboardMessage) {
         let mut buffers = self.message_buffers.write().await;
         let buffer = buffers.entry(peer_id.to_string()).or_default();
+        buffer.retain(|m| m.content_hash != message.content_hash);
         buffer.push(message);
 
         // Truncate to max size (keep the latest messages only)
@@ -359,5 +374,90 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_message(hash: &str, timestamp: DateTime<Utc>) -> ClipboardMessage {
+        ClipboardMessage {
+            id: format!("id-{hash}"),
+            content_hash: hash.to_string(),
+            encrypted_content: vec![1, 2, 3],
+            timestamp,
+            origin_device_id: "dev-1".to_string(),
+            origin_device_name: "Device 1".to_string(),
+            content_type: None,
+            file_name: None,
+        }
+    }
+
+    #[test]
+    fn should_apply_synced_to_clipboard_checks_age_and_recency() {
+        let now = Utc::now();
+        let fresh = now - Duration::seconds(30);
+        let newer_than_fresh = now - Duration::seconds(10);
+        let older_than_fresh = now - Duration::seconds(60);
+        let stale = now - Duration::seconds(SYNC_CLIPBOARD_APPLY_TTL_SECONDS + 1);
+
+        // Fresh & no history -> true
+        assert!(should_apply_synced_to_clipboard(fresh, now, None));
+        // Fresh & newer than latest -> true
+        assert!(should_apply_synced_to_clipboard(
+            fresh,
+            now,
+            Some(older_than_fresh)
+        ));
+        // Fresh & older than latest -> false
+        assert!(!should_apply_synced_to_clipboard(
+            fresh,
+            now,
+            Some(newer_than_fresh)
+        ));
+        // Fresh & equal to latest -> false
+        assert!(!should_apply_synced_to_clipboard(fresh, now, Some(fresh)));
+        // Older than 5 min -> false
+        assert!(!should_apply_synced_to_clipboard(stale, now, None));
+        assert!(!should_apply_synced_to_clipboard(
+            stale,
+            now,
+            Some(stale - Duration::seconds(10))
+        ));
+    }
+
+    #[tokio::test]
+    async fn store_buffered_message_deduplicates_and_keeps_latest_20() {
+        let state = AppState::new();
+        let base = Utc::now();
+
+        for i in 0..25 {
+            let msg = make_test_message(&format!("hash-{i:02}"), base + Duration::seconds(i));
+            state.store_buffered_message("peer-1", msg).await;
+        }
+
+        // Re-pushing an existing hash deduplicates instead of duplicating
+        let dup = make_test_message("hash-10", base + Duration::seconds(100));
+        state.store_buffered_message("peer-1", dup).await;
+
+        let buffered = state.get_buffer_for_peer("peer-1").await;
+        assert_eq!(buffered.len(), SYNC_MAX_BUFFER_SIZE);
+        assert_eq!(buffered.len(), 20);
+        // Oldest 5 entries (hash-00..hash-04) were evicted
+        for i in 0..5 {
+            let evicted = format!("hash-{i:02}");
+            assert!(buffered.iter().all(|m| m.content_hash != evicted));
+        }
+        // hash-10 appears exactly once at the newest slot
+        assert_eq!(
+            buffered.iter().filter(|m| m.content_hash == "hash-10").count(),
+            1
+        );
+        assert_eq!(buffered.last().unwrap().content_hash, "hash-10");
+        assert_eq!(
+            buffered.last().unwrap().timestamp,
+            base + Duration::seconds(100)
+        );
     }
 }

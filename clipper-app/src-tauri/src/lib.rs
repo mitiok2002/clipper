@@ -1694,7 +1694,8 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
 
                 // Sync Protocol Events - For offline message delivery
                 NetworkEvent::SyncRequestReceived { peer_id } => {
-                    // A peer requested sync from us - respond with our buffered hashes.
+                    // A peer requested sync from us - respond with our buffered hashes
+                    // plus recent persisted local text entries (so sync survives restarts).
 
                     // Security: verify peer is paired
                     if !state.is_peer_paired(&peer_id).await {
@@ -1702,17 +1703,52 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         continue;
                     }
 
-                    // Get buffered messages for this peer (filtered by TTL)
-                    let buffer = state.get_buffer_for_peer(&peer_id).await;
+                    let now = Utc::now();
+                    let ttl = chrono::Duration::seconds(state::SYNC_TTL_SECONDS);
 
-                    // Build hash list
-                    let hashes: Vec<network::protocol::MessageHash> = buffer
-                        .iter()
-                        .map(|msg| network::protocol::MessageHash {
-                            hash: msg.content_hash.clone(),
-                            timestamp: msg.timestamp,
-                        })
+                    // Get buffered messages for this peer (filtered by TTL, includes images)
+                    let buffer = state.get_buffer_for_peer(&peer_id).await;
+                    let mut by_hash: std::collections::HashMap<String, chrono::DateTime<Utc>> =
+                        std::collections::HashMap::new();
+
+                    for msg in buffer {
+                        by_hash
+                            .entry(msg.content_hash)
+                            .and_modify(|ts| {
+                                if msg.timestamp > *ts {
+                                    *ts = msg.timestamp;
+                                }
+                            })
+                            .or_insert(msg.timestamp);
+                    }
+
+                    // Also collect persisted local text entries within 24h TTL
+                    {
+                        let history = state.clipboard_history.read().await;
+                        for entry in history.iter() {
+                            if entry.is_local
+                                && entry.content_type.is_none()
+                                && now.signed_duration_since(entry.timestamp) < ttl
+                            {
+                                by_hash
+                                    .entry(entry.content_hash.clone())
+                                    .and_modify(|ts| {
+                                        if entry.timestamp > *ts {
+                                            *ts = entry.timestamp;
+                                        }
+                                    })
+                                    .or_insert(entry.timestamp);
+                            }
+                        }
+                    }
+
+                    // Sort newest-first and cap at SYNC_MAX_BUFFER_SIZE
+                    let mut hashes: Vec<network::protocol::MessageHash> = by_hash
+                        .into_iter()
+                        .map(|(hash, timestamp)| network::protocol::MessageHash { hash, timestamp })
                         .collect();
+                    hashes.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+                    hashes.truncate(state::SYNC_MAX_BUFFER_SIZE);
 
                     debug!(
                         "Responding to SyncRequest from {} with {} hashes",
@@ -1741,7 +1777,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         continue;
                     }
 
-                    // Find the message in this peer's buffer
+                    // Find the message in this peer's buffer first (covers images & recent sends)
                     if let Some(message) =
                         state.find_message_for_peer_by_hash(&peer_id, &hash).await
                     {
@@ -1767,11 +1803,87 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                                 .await;
                         }
                     } else {
-                        warn!(
-                            "ContentRequest from {} for unknown hash {} (not in buffer)",
-                            peer_id,
-                            &hash[..8.min(hash.len())]
-                        );
+                        // Fallback to persisted local text entries within 24h TTL
+                        let now = Utc::now();
+                        let ttl = chrono::Duration::seconds(state::SYNC_TTL_SECONDS);
+                        let history_entry = {
+                            let history = state.clipboard_history.read().await;
+                            history
+                                .iter()
+                                .find(|entry| {
+                                    entry.content_hash == hash
+                                        && entry.is_local
+                                        && entry.content_type.is_none()
+                                        && now.signed_duration_since(entry.timestamp) < ttl
+                                })
+                                .cloned()
+                        };
+
+                        if let Some(entry) = history_entry {
+                            let shared_secret = {
+                                let peers = state.paired_peers.read().await;
+                                peers
+                                    .iter()
+                                    .find(|p| p.peer_id == peer_id)
+                                    .map(|p| p.shared_secret.clone())
+                            };
+
+                            if let Some(secret) = shared_secret {
+                                match security::encrypt_content(
+                                    entry.content.as_bytes(),
+                                    &secret,
+                                ) {
+                                    Ok(encrypted_content) => {
+                                        let message = ClipboardMessage {
+                                            id: uuid::Uuid::new_v4().to_string(),
+                                            content_hash: entry.content_hash,
+                                            encrypted_content,
+                                            timestamp: entry.timestamp,
+                                            origin_device_id: entry.origin_device_id,
+                                            origin_device_name: entry.origin_device_name,
+                                            content_type: None,
+                                            file_name: None,
+                                        };
+
+                                        debug!(
+                                            "Responding to ContentRequest from {} for hash {} (from history)",
+                                            peer_id,
+                                            &hash[..8.min(hash.len())]
+                                        );
+
+                                        if let Err(e) = network_cmd_tx
+                                            .send(NetworkCommand::SendContentResponse {
+                                                peer_id: peer_id.clone(),
+                                                message,
+                                            })
+                                            .await
+                                        {
+                                            error!(
+                                                "Failed to send ContentResponse to {}: {}",
+                                                peer_id, e
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        error!(
+                                            "Failed to encrypt history entry for peer {}: {}",
+                                            peer_id, e
+                                        );
+                                    }
+                                }
+                            } else {
+                                warn!(
+                                    "Cannot send ContentResponse to {}: paired peer secret not found",
+                                    peer_id
+                                );
+                            }
+                        } else {
+                            warn!(
+                                "ContentRequest from {} for unknown hash {} (not in buffer or recent history)",
+                                peer_id,
+                                &hash[..8.min(hash.len())]
+                            );
+                        }
                     }
                 }
 
@@ -1874,13 +1986,31 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                                     if content.is_clear() {
                                         debug!("Ignoring synced clear message");
                                     } else if !already_has {
-                                        apply_received_content(
-                                            &state,
-                                            &clipboard_monitor,
-                                            &content,
-                                            &message.origin_device_name,
-                                        )
-                                        .await;
+                                        let latest_ts = state
+                                            .clipboard_history
+                                            .read()
+                                            .await
+                                            .first()
+                                            .map(|e| e.timestamp);
+
+                                        if state::should_apply_synced_to_clipboard(
+                                            message.timestamp,
+                                            Utc::now(),
+                                            latest_ts,
+                                        ) {
+                                            apply_received_content(
+                                                &state,
+                                                &clipboard_monitor,
+                                                &content,
+                                                &message.origin_device_name,
+                                            )
+                                            .await;
+                                        } else {
+                                            debug!(
+                                                "Synced clipboard {} added to history only (not overwriting active clipboard)",
+                                                &hash[..8.min(hash.len())]
+                                            );
+                                        }
 
                                         state.remember_image(&content).await;
                                         // Add to history with correct timestamp
