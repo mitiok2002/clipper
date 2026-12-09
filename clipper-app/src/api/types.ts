@@ -178,3 +178,19 @@ export interface PeerNameUpdatedPayload {
   peerId: string;
   deviceName: string;
 }
+
+export interface AccessibilityStatus {
+  applicable: boolean;
+  enabled: boolean;
+  sideloaded: boolean;
+}
+
+export interface TransferProgress {
+  id: string;
+  name: string;
+  device: string;
+  direction: 'send' | 'receive';
+  bytes: number;
+  total: number;
+  status: 'active' | 'waiting' | 'done' | 'failed' | 'cancelled';
+}

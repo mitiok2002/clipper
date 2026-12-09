@@ -30,4 +30,10 @@
     <string name="offer_accept">Accept</string>
     <string name="offer_decline">Decline</string>
     <string name="files_channel">Incoming files</string>
+    <string name="transfer_channel">File transfers</string>
+    <string name="transfer_sending">Sending %1$s</string>
+    <string name="transfer_receiving">Receiving %1$s</string>
+    <string name="transfer_waiting">Waiting for %1$s…</string>
+    <string name="transfer_progress">%1$d%% · %2$s / %3$s · %4$s</string>
+    <string name="transfer_cancel">Cancel</string>
 </resources>

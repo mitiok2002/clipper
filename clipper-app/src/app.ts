@@ -1,5 +1,5 @@
 import { store, type Toast, type View } from './state/store';
-import { eventManager, onNavigate, type FileOfferPayload } from './api/events';
+import { eventManager, onAccessibilityStatus, onNavigate, type FileOfferPayload } from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -13,6 +13,7 @@ import {
   formatItemUnit,
   formatMinuteUnit,
   formatPairedUnit,
+  getLocale,
   setLanguage,
   t,
 } from './i18n';
@@ -27,6 +28,7 @@ import type {
   ScreenLockMode,
   ScreenshotTarget,
   SecretStorageMethod,
+  TransferProgress,
 } from './api/types';
 import { applyTheme } from './theme';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
@@ -86,6 +88,8 @@ class App {
   private autoLockInFlight = false;
   private pairingTimeout: ReturnType<typeof setTimeout> | null = null; // Pairing timeout
   private shortcutRecordingCleanup: (() => void) | null = null;
+  private resolvedReceivedFilesDir = '';
+  private resolvedForRaw: string | null = null;
 
   constructor(rootElement: HTMLElement) {
     this.root = rootElement;
@@ -229,6 +233,8 @@ class App {
         }));
       }
 
+      await this.refreshResolvedReceivedFilesDir();
+
       // Only load full app data if vault is unlocked
       if (vaultStatus === 'Unlocked') {
         await this.loadInitialData();
@@ -263,6 +269,9 @@ class App {
       store.set('vaultStatus', 'NotSetup');
       store.set('isLoading', false);
     }
+
+    // Refresh Android accessibility service status before initial render
+    await this.refreshAccessibilityStatus();
 
     // Render UI
     this.render();
@@ -425,6 +434,29 @@ class App {
         return;
       }
 
+      // Cancel active file transfer
+      const cancelTransferEl = target.closest('[data-cancel-transfer]') as HTMLButtonElement | null;
+      if (cancelTransferEl) {
+        const id = cancelTransferEl.getAttribute('data-cancel-transfer');
+        if (id) {
+          cancelTransferEl.disabled = true;
+          try {
+            const cancelled = await commands.cancelTransfer(id);
+            if (cancelled) {
+              for (const existing of store.get('transfers').filter((tr) => tr.id === id)) {
+                store.upsertTransfer({ ...existing, status: 'cancelled' });
+              }
+            } else {
+              cancelTransferEl.disabled = false;
+            }
+          } catch (error) {
+            cancelTransferEl.disabled = false;
+            store.addToast(getErrorMessage(error), 'error');
+          }
+        }
+        return;
+      }
+
       // Refresh peers button - syncs discovered devices from backend and reconnects paired peers
       if (target.closest('#btn-refresh-peers')) {
         const btn = target.closest('#btn-refresh-peers') as HTMLElement;
@@ -504,7 +536,10 @@ class App {
             const oldSettings = store.get('settings');
             const settings = { ...oldSettings, received_files_dir: picked };
             await commands.updateSettings(settings);
+            this.resolvedReceivedFilesDir = '';
+            this.resolvedForRaw = null;
             store.set('settings', settings);
+            await this.refreshResolvedReceivedFilesDir();
             const display = document.getElementById('received-files-display');
             if (display) display.textContent = this.formatReceivedFilesDir(picked);
           }
@@ -527,6 +562,25 @@ class App {
       if (target.closest('#btn-reset-shortcut')) {
         this.stopShortcutRecording(false);
         await this.saveGlobalShortcut(DEFAULT_GLOBAL_SHORTCUT);
+        return;
+      }
+
+      // Android Accessibility Settings / App Info buttons
+      if (target.closest('#btn-open-accessibility')) {
+        try {
+          await commands.openAccessibilitySettings();
+        } catch (error) {
+          store.addToast(getErrorMessage(error), 'error');
+        }
+        return;
+      }
+
+      if (target.closest('#btn-open-app-info')) {
+        try {
+          await commands.openAppInfoSettings();
+        } catch (error) {
+          store.addToast(getErrorMessage(error), 'error');
+        }
         return;
       }
 
@@ -1361,6 +1415,10 @@ class App {
       );
     });
 
+    eventManager.on('transferProgress', (progress) => {
+      store.upsertTransfer(progress);
+    });
+
     eventManager.on('pairingRequest', (payload) => {
       store.set('showPairingModal', true);
       store.set('pairingModalMode', 'respond');
@@ -1455,6 +1513,11 @@ class App {
         store.set('currentView', view);
       }
     }).catch(console.error);
+
+    // Handle Android accessibility service status updates from backend
+    void onAccessibilityStatus((status) => {
+      store.set('accessibilityStatus', status);
+    }).catch(console.error);
   }
 
   /**
@@ -1525,14 +1588,17 @@ class App {
 
   private async loadInitialData(): Promise<void> {
     try {
-      const [deviceInfo, settings, pairedPeers, discoveredPeers, clipboardHistory, screenLockInfo] = await Promise.all([
-        commands.getDeviceInfo(),
-        commands.getSettings(),
-        commands.getPairedPeers(),
-        commands.getDiscoveredPeers(),
-        commands.getClipboardHistory(),
-        commands.getScreenLockInfo().catch(() => null),
-      ]);
+      const [deviceInfo, settings, pairedPeers, discoveredPeers, clipboardHistory, screenLockInfo, activeTransfers] =
+        await Promise.all([
+          commands.getDeviceInfo(),
+          commands.getSettings(),
+          commands.getPairedPeers(),
+          commands.getDiscoveredPeers(),
+          commands.getClipboardHistory(),
+          commands.getScreenLockInfo().catch(() => null),
+          commands.getActiveTransfers().catch(() => [] as TransferProgress[]),
+          this.refreshAccessibilityStatus(),
+        ]);
 
       if (screenLockInfo) {
         store.set('biometricAvailable', screenLockInfo.biometric_available);
@@ -1556,6 +1622,8 @@ class App {
       store.set('pairedPeers', pairedPeers);
       store.set('discoveredPeers', discoveredPeers);
       store.set('clipboardHistory', clipboardHistory);
+      store.setActiveTransfers(activeTransfers);
+      void this.refreshResolvedReceivedFilesDir();
     } catch (error) {
       console.error('Failed to load initial data:', error);
       store.addToast(t('toast.loadDataFailed'), 'error');
@@ -1569,16 +1637,35 @@ class App {
     store.set('pairedPeers', peers);
   }
 
+  private async refreshAccessibilityStatus(): Promise<void> {
+    if (!isAndroid()) return;
+    try {
+      const status = await commands.getAccessibilityStatus();
+      const prev = store.get('accessibilityStatus');
+      if (
+        prev.applicable !== status.applicable ||
+        prev.enabled !== status.enabled ||
+        prev.sideloaded !== status.sideloaded
+      ) {
+        store.set('accessibilityStatus', status);
+      }
+    } catch (error) {
+      console.error('Failed to get accessibility status:', error);
+    }
+  }
+
   private setupStateSubscriptions(): void {
     store.subscribe('currentView', (view) => {
       if (view === 'settings') {
         void this.refreshScreenLockInfo();
+        void this.refreshResolvedReceivedFilesDir();
       }
       this.render();
     });
     store.subscribe('discoveredPeers', () => this.renderPeersList());
     store.subscribe('pairedPeers', () => this.renderPeersList());
     store.subscribe('clipboardHistory', () => this.renderClipboardHistory());
+    store.subscribe('transfers', () => this.renderActiveTransfers());
     store.subscribe('toasts', () => this.renderToasts());
     store.subscribe('showPairingModal', () => this.renderPairingModal());
     store.subscribe('pairingModalMode', () => this.renderPairingModal());
@@ -1590,6 +1677,12 @@ class App {
     store.subscribe('showResetConfirmation', () => this.render());
     // Targeted settings updates - only update what actually depends on settings
     store.subscribe('settings', () => this.handleSettingsChange());
+    store.subscribe('accessibilityStatus', () => {
+      const view = store.get('currentView');
+      if (store.get('vaultStatus') === 'Unlocked' && (view === 'dashboard' || view === 'settings')) {
+        this.render();
+      }
+    });
   }
 
   /**
@@ -1606,8 +1699,11 @@ class App {
 
     if (setLanguage(settings.language || 'system')) {
       this.render();
+      void this.refreshResolvedReceivedFilesDir();
       return;
     }
+
+    void this.refreshResolvedReceivedFilesDir();
 
     if (view === 'dashboard') {
       // Update the sync toggle card appearance
@@ -1785,13 +1881,32 @@ class App {
     }
   }
 
+  private async refreshResolvedReceivedFilesDir(): Promise<void> {
+    const raw = store.get('settings').received_files_dir ?? '';
+    try {
+      const resolved = await commands.getResolvedReceivedFilesDir();
+      if (resolved === this.resolvedReceivedFilesDir && this.resolvedForRaw === raw) return;
+      this.resolvedReceivedFilesDir = resolved;
+      this.resolvedForRaw = raw;
+      const display = document.getElementById('received-files-display');
+      if (display) {
+        display.textContent = this.formatReceivedFilesDir(store.get('settings').received_files_dir ?? '');
+      }
+    } catch {
+      // Ignore if command is unavailable
+    }
+  }
+
   private formatReceivedFilesDir(raw: string): string {
-    if (!raw) {
+    const hasResolved =
+      this.resolvedReceivedFilesDir.length > 0 && (this.resolvedForRaw === null || this.resolvedForRaw === raw);
+    const value = hasResolved ? this.resolvedReceivedFilesDir : raw;
+    if (!value) {
       return isDesktop() ? t('settings.defaultFolderDesktop') : t('settings.defaultFolderMobile');
     }
-    if (raw.startsWith('content://')) {
+    if (value.startsWith('content://')) {
       try {
-        const decoded = decodeURIComponent(raw);
+        const decoded = decodeURIComponent(value);
         const treeIdx = decoded.indexOf('/tree/');
         if (treeIdx !== -1) {
           const afterTree = decoded.slice(treeIdx + '/tree/'.length).split('?')[0];
@@ -1804,9 +1919,9 @@ class App {
       } catch {
         // Fall back to raw URI if decoding fails
       }
-      return raw;
+      return value;
     }
-    return raw;
+    return value;
   }
 
   /** Photo folders reported by the phone; filled in after the settings view renders. */
@@ -2018,6 +2133,51 @@ class App {
             </button>
           </div>
 
+          ${
+            state.accessibilityStatus.applicable && !state.accessibilityStatus.enabled
+              ? `<!-- Accessibility Service Banner -->
+          <div class="card-glow-orange p-3.5 mb-3">
+            <div class="flex items-start gap-3">
+              <div class="icon-container-orange shrink-0">
+                ${icon('alertTriangle', 18)}
+              </div>
+              <div class="flex-1 min-w-0">
+                <p class="font-medium text-sm text-white">${t('a11y.bannerTitle')}</p>
+                <p class="text-xs text-white/60 mt-1">${t('a11y.bannerDesc')}</p>
+                ${
+                  state.accessibilityStatus.sideloaded
+                    ? `<p class="text-xs text-amber-400 mt-1.5">${t('a11y.bannerRestrictedHint')}</p>`
+                    : ''
+                }
+                <div class="flex flex-wrap items-center gap-2 mt-3">
+                  <button
+                    type="button"
+                    id="btn-open-accessibility"
+                    class="btn btn-primary text-xs"
+                    style="padding: 0.45rem 0.85rem; font-size: 0.75rem;"
+                  >${t('a11y.openSettings')}</button>
+                  ${
+                    state.accessibilityStatus.sideloaded
+                      ? `<button
+                    type="button"
+                    id="btn-open-app-info"
+                    class="btn btn-secondary text-xs"
+                    style="padding: 0.45rem 0.85rem; font-size: 0.75rem;"
+                  >${t('a11y.openAppInfo')}</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>
+          </div>`
+              : ''
+          }
+
+          <!-- Active File Transfers -->
+          <div id="active-transfers-container" class="${state.transfers.length > 0 ? '' : 'hidden'} mb-3 space-y-2 max-h-52 overflow-y-auto">
+            ${this.renderActiveTransfersContent(state.transfers)}
+          </div>
+
           <!-- Clipboard History Header -->
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('dashboard.clipboardHistory')} <span id="clipboard-count" class="text-white/30 font-normal">(${historyCount})</span></h2>
@@ -2089,6 +2249,7 @@ class App {
   private renderSettingsView(): string {
     const settings = store.get('settings');
     const deviceInfo = store.get('deviceInfo');
+    const accessibilityStatus = store.get('accessibilityStatus');
 
     return `
       <div class="p-4 h-full overflow-y-auto">
@@ -2440,6 +2601,23 @@ class App {
                 <option value="ru" ${settings.language === 'ru' ? 'selected' : ''}>${t('settings.language.ru')}</option>
               </select>
             </div>
+            ${
+              isAndroid()
+                ? `<div class="divider"></div>
+            <div class="flex items-center justify-between p-4 gap-3">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.accessibility')}</span>
+                <span class="text-xs block ${accessibilityStatus.enabled ? 'text-teal-400' : 'text-orange-400'}">${accessibilityStatus.enabled ? t('settings.accessibilityEnabled') : t('settings.accessibilityDisabled')}</span>
+              </div>
+              <button
+                type="button"
+                id="btn-open-accessibility"
+                class="btn btn-secondary text-xs shrink-0"
+                style="padding: 0.4rem 0.75rem; font-size: 0.75rem;"
+              >${t('settings.accessibilityConfigure')}</button>
+            </div>`
+                : ''
+            }
             ${
               isDesktop()
                 ? `<div class="divider"></div>
@@ -2961,6 +3139,113 @@ class App {
               </button>
             </div>
           </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private async refreshActiveTransfers(): Promise<void> {
+    try {
+      const transfers = await commands.getActiveTransfers();
+      store.setActiveTransfers(transfers);
+    } catch {
+      // Ignore if command is unavailable
+    }
+  }
+
+  private formatBytes(bytes: number): string {
+    const ruLocale = getLocale() === 'ru';
+    const units = ruLocale ? ['Б', 'КБ', 'МБ', 'ГБ'] : ['B', 'KB', 'MB', 'GB'];
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      return `0 ${units[0]}`;
+    }
+    let value = bytes;
+    let unitIdx = 0;
+    while (value >= 1024 && unitIdx < units.length - 1) {
+      value /= 1024;
+      unitIdx++;
+    }
+    const decimals = unitIdx === 0 ? 0 : value >= 100 ? 0 : 1;
+    return `${value.toFixed(decimals)} ${units[unitIdx]}`;
+  }
+
+  private renderActiveTransfers(): void {
+    if (store.get('currentView') !== 'dashboard') return;
+    const container = document.getElementById('active-transfers-container');
+    if (!container) return;
+    const transfers = store.get('transfers');
+    container.innerHTML = this.renderActiveTransfersContent(transfers);
+    container.classList.toggle('hidden', transfers.length === 0);
+  }
+
+  private renderActiveTransfersContent(transfers: TransferProgress[]): string {
+    return transfers.map((tr) => this.renderTransferItem(tr)).join('');
+  }
+
+  private renderTransferItem(tr: TransferProgress): string {
+    const isSend = tr.direction === 'send';
+    const safeName = escapeHtml(tr.name);
+    const safeDevice = escapeHtml(tr.device);
+    const directionText = isSend
+      ? t('transfer.sendingTo', { device: safeDevice })
+      : t('transfer.receivingFrom', { device: safeDevice });
+    const pct = tr.total > 0 ? Math.min(100, Math.max(0, Math.round((tr.bytes / tr.total) * 100))) : 0;
+    const fillWidth = tr.status === 'done' ? 100 : pct;
+    const fillStateClass =
+      tr.status === 'waiting'
+        ? 'is-waiting'
+        : tr.status === 'done'
+          ? 'is-done'
+          : tr.status === 'failed'
+            ? 'is-failed'
+            : '';
+    const statusText =
+      tr.status === 'waiting'
+        ? t('transfer.waiting')
+        : tr.status === 'done'
+          ? t('transfer.done')
+          : tr.status === 'failed'
+            ? t('transfer.failed')
+            : `${this.formatBytes(tr.bytes)} / ${this.formatBytes(tr.total)} · ${pct}%`;
+    const statusTextColor =
+      tr.status === 'done'
+        ? 'text-teal-400'
+        : tr.status === 'failed'
+          ? 'text-red-400'
+          : tr.status === 'waiting'
+            ? 'text-orange-400'
+            : 'text-white/60';
+    const canCancel = tr.status === 'active' || tr.status === 'waiting';
+
+    return `
+      <div class="card p-3" data-transfer-id="${escapeHtml(tr.id)}">
+        <div class="flex items-center gap-2.5 mb-2">
+          <div class="${isSend ? 'icon-container-teal' : 'icon-container-orange'} shrink-0" style="width: 2rem; height: 2rem; border-radius: 0.625rem;">
+            ${icon(isSend ? 'upload' : 'download', 15)}
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-white truncate">${safeName}</p>
+            <div class="flex items-center justify-between gap-2 text-xs text-white/50 mt-0.5">
+              <span class="truncate">${directionText}</span>
+              <span class="font-mono shrink-0 ${statusTextColor}">${escapeHtml(statusText)}</span>
+            </div>
+          </div>
+          ${
+            canCancel
+              ? `<button
+            type="button"
+            data-cancel-transfer="${escapeHtml(tr.id)}"
+            class="p-1.5 rounded-lg text-white/40 hover:text-red-400 hover:bg-red-500/10 transition-all shrink-0"
+            title="${t('transfer.cancel')}"
+            aria-label="${t('transfer.cancel')}"
+          >
+            ${icon('x', 14)}
+          </button>`
+              : ''
+          }
+        </div>
+        <div class="transfer-progress-track">
+          <div class="transfer-progress-fill ${fillStateClass}" style="width: ${fillWidth}%"></div>
         </div>
       </div>
     `;
@@ -3531,6 +3816,10 @@ class App {
       if (document.visibilityState === 'visible') {
         if (!this.checkIdleAutoLock()) {
           this.resetAutoLockTimer(false);
+        }
+        void this.refreshAccessibilityStatus();
+        if (store.get('vaultStatus') === 'Unlocked') {
+          void this.refreshActiveTransfers();
         }
       }
     });

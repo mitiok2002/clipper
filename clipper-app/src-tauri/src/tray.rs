@@ -6,6 +6,7 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
     use tauri::{
         menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
         tray::{TrayIcon, TrayIconBuilder},
@@ -21,6 +22,8 @@ mod desktop {
         app: AppHandle,
         tray_icon: TrayIcon<Wry>,
         recent_ids: Mutex<Vec<String>>,
+        transfer_items: Mutex<Vec<MenuItem<Wry>>>,
+        is_ru: Mutex<bool>,
     }
 
     static TRAY_HANDLES: OnceLock<TrayHandles> = OnceLock::new();
@@ -38,6 +41,7 @@ mod desktop {
         connected_peer_names: Vec<String>,
         vault_unlocked: bool,
         recent_entries: Vec<RecentEntry>,
+        active_transfers: Vec<crate::transfer::TransferProgress>,
     }
 
     pub fn resolve_is_ru(language: &str) -> bool {
@@ -207,6 +211,70 @@ mod desktop {
         }
     }
 
+    pub(crate) fn tray_title_for_transfers(
+        transfers: &[crate::transfer::TransferProgress],
+    ) -> Option<String> {
+        const MIN_TRAY_TITLE_BYTES: u64 = 2 * 1024 * 1024;
+        let mut has_send = false;
+        let mut has_receive = false;
+        let mut sum_bytes: u128 = 0;
+        let mut sum_total: u128 = 0;
+        for t in transfers {
+            if (t.status == "active" || t.status == "waiting") && t.total >= MIN_TRAY_TITLE_BYTES {
+                if t.direction == "send" {
+                    has_send = true;
+                } else {
+                    has_receive = true;
+                }
+                sum_bytes += t.bytes as u128;
+                sum_total += t.total as u128;
+            }
+        }
+        if !has_send && !has_receive {
+            return None;
+        }
+        let arrow = match (has_send, has_receive) {
+            (true, false) => "↑",
+            (false, true) => "↓",
+            _ => "⇅",
+        };
+        let pct = if sum_bytes >= sum_total {
+            100
+        } else {
+            ((sum_bytes * 100) / sum_total.max(1)).min(99) as u64
+        };
+        Some(format!("{} {}%", arrow, pct))
+    }
+
+    pub(crate) fn format_transfer_menu_label(
+        t: &crate::transfer::TransferProgress,
+        is_ru: bool,
+    ) -> String {
+        let arrow = if t.direction == "send" { "↑" } else { "↓" };
+        let short_name = truncate_chars(&t.name, 28);
+        if t.status == "waiting" {
+            format!(
+                "{} {} · {}",
+                arrow,
+                short_name,
+                if is_ru { "Ожидание…" } else { "Waiting…" }
+            )
+        } else {
+            let pct = ((t.bytes as u128 * 100) / (t.total as u128).max(1)).min(100) as u64;
+            let done_mb = t.bytes as f64 / (1024.0 * 1024.0);
+            let total_mb = t.total as f64 / (1024.0 * 1024.0);
+            format!(
+                "{} {} · {}% ({:.1}/{:.1} {})",
+                arrow,
+                short_name,
+                pct,
+                done_mb,
+                total_mb,
+                if is_ru { "МБ" } else { "MB" }
+            )
+        }
+    }
+
     fn format_recent_label(content: &str, content_type: Option<&str>, is_ru: bool) -> String {
         if content_type.is_some() {
             let prefix = if is_ru { "[Изображение]" } else { "[Image]" };
@@ -266,6 +334,8 @@ mod desktop {
             Vec::new()
         };
 
+        let active_transfers = crate::transfer::active_transfers();
+
         TraySnapshot {
             language,
             sync_enabled,
@@ -273,13 +343,14 @@ mod desktop {
             connected_peer_names,
             vault_unlocked,
             recent_entries,
+            active_transfers,
         }
     }
 
     fn build_tray_menu(
         app: &AppHandle,
         snapshot: &TraySnapshot,
-    ) -> tauri::Result<(Menu<Wry>, Vec<String>, String)> {
+    ) -> tauri::Result<(Menu<Wry>, Vec<String>, Vec<MenuItem<Wry>>, String)> {
         let is_ru = resolve_is_ru(&snapshot.language);
         let shortcut = snapshot.global_shortcut.trim();
         let accel = (!shortcut.is_empty()).then_some(shortcut);
@@ -365,25 +436,42 @@ mod desktop {
             MenuItem::with_id(app, "open_settings", settings_label(is_ru), true, None::<&str>)?;
         let quit_item = MenuItem::with_id(app, "quit", quit_label(is_ru), true, None::<&str>)?;
 
-        let menu = Menu::with_items(
-            app,
-            &[
-                &show_item,
-                &send_file_item,
-                &open_files_item,
-                &sep1,
-                &status_item,
-                &sync_item,
-                &sep2,
-                &recent_submenu,
-                &sep3,
-                &settings_item,
-                &quit_item,
-            ],
-        )?;
+        let mut transfer_items: Vec<MenuItem<Wry>> = Vec::new();
+        if !snapshot.active_transfers.is_empty() {
+            for (i, t) in snapshot.active_transfers.iter().take(3).enumerate() {
+                transfer_items.push(MenuItem::with_id(
+                    app,
+                    format!("transfer_{}", i),
+                    format_transfer_menu_label(t, is_ru),
+                    true,
+                    None::<&str>,
+                )?);
+            }
+        }
+
+        let mut menu_items: Vec<&dyn IsMenuItem<Wry>> = vec![
+            &show_item,
+            &send_file_item,
+            &open_files_item,
+            &sep1,
+            &status_item,
+        ];
+        for item in &transfer_items {
+            menu_items.push(item);
+        }
+        menu_items.extend_from_slice(&[
+            &sync_item,
+            &sep2,
+            &recent_submenu,
+            &sep3,
+            &settings_item,
+            &quit_item,
+        ]);
+
+        let menu = Menu::with_items(app, &menu_items)?;
 
         let tooltip = tooltip_label(is_ru, shortcut);
-        Ok((menu, recent_ids, tooltip))
+        Ok((menu, recent_ids, transfer_items, tooltip))
     }
 
     fn apply_tray_snapshot(app: &AppHandle, snapshot: &TraySnapshot) {
@@ -391,15 +479,27 @@ mod desktop {
             return;
         };
         match build_tray_menu(app, snapshot) {
-            Ok((menu, recent_ids, tooltip)) => {
+            Ok((menu, recent_ids, transfer_items, tooltip)) => {
                 if let Ok(mut guard) = handles.recent_ids.lock() {
                     *guard = recent_ids;
+                }
+                if let Ok(mut guard) = handles.transfer_items.lock() {
+                    *guard = transfer_items;
+                }
+                if let Ok(mut guard) = handles.is_ru.lock() {
+                    *guard = resolve_is_ru(&snapshot.language);
                 }
                 if let Err(e) = handles.tray_icon.set_menu(Some(menu)) {
                     tracing::warn!("Failed to update tray menu: {}", e);
                 }
                 if let Err(e) = handles.tray_icon.set_tooltip(Some(tooltip)) {
                     tracing::warn!("Failed to update tray tooltip: {}", e);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    // tray-icon 0.24 ignores set_title(None) on macOS, so pass Some("") to clear.
+                    let title = tray_title_for_transfers(&snapshot.active_transfers);
+                    let _ = handles.tray_icon.set_title(Some(title.as_deref().unwrap_or("")));
                 }
             }
             Err(e) => {
@@ -422,6 +522,68 @@ mod desktop {
     pub fn refresh_tray_global() {
         if let Some(handles) = TRAY_HANDLES.get() {
             refresh_tray(&handles.app);
+        }
+    }
+
+    pub fn on_transfer_progress() {
+        static LAST_TRANSFER_TICK: Mutex<Option<Instant>> = Mutex::new(None);
+        let Some(handles) = TRAY_HANDLES.get() else {
+            return;
+        };
+        let transfers = crate::transfer::active_transfers();
+        let visible_count = transfers.len().min(3);
+        let current_count = handles.transfer_items.lock().map(|v| v.len()).unwrap_or(0);
+
+        if visible_count != current_count {
+            if let Ok(mut guard) = LAST_TRANSFER_TICK.lock() {
+                *guard = None;
+            }
+            refresh_tray(&handles.app);
+            return;
+        }
+
+        if visible_count == 0 {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = handles.app.run_on_main_thread(|| {
+                    if let Some(h) = TRAY_HANDLES.get() {
+                        let _ = h.tray_icon.set_title(Some(""));
+                    }
+                });
+            }
+            return;
+        }
+
+        let should_update = {
+            let mut guard = LAST_TRANSFER_TICK.lock().unwrap();
+            let now = Instant::now();
+            match *guard {
+                Some(last) if now.duration_since(last) < Duration::from_millis(500) => false,
+                _ => {
+                    *guard = Some(now);
+                    true
+                }
+            }
+        };
+        if !should_update {
+            return;
+        }
+
+        // Update existing menu items in-place so calling set_menu() doesn't dismiss an open NSMenu.
+        let items = handles.transfer_items.lock().map(|v| v.clone()).unwrap_or_default();
+        let is_ru = handles.is_ru.lock().map(|v| *v).unwrap_or(false);
+        for (item, t) in items.iter().zip(transfers.iter()) {
+            let _ = item.set_text(format_transfer_menu_label(t, is_ru));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let title = tray_title_for_transfers(&transfers);
+            let _ = handles.app.run_on_main_thread(move || {
+                if let Some(h) = TRAY_HANDLES.get() {
+                    let _ = h.tray_icon.set_title(Some(title.as_deref().unwrap_or("")));
+                }
+            });
         }
     }
 
@@ -470,7 +632,7 @@ mod desktop {
     /// Setup system tray with menu and click handlers (desktop only)
     pub fn setup_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = tauri::async_runtime::block_on(collect_tray_snapshot(app));
-        let (menu, recent_ids, tooltip) = build_tray_menu(app, &snapshot)?;
+        let (menu, recent_ids, transfer_items, tooltip) = build_tray_menu(app, &snapshot)?;
 
         let tray_image = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
             .unwrap_or_else(|_| app.default_window_icon().unwrap().clone());
@@ -483,6 +645,10 @@ mod desktop {
             .tooltip(tooltip)
             .on_menu_event(move |app, event| {
                 let id = event.id.as_ref();
+                if id.starts_with("transfer_") {
+                    crate::show_main_window(app);
+                    return;
+                }
                 if let Some(idx_str) = id.strip_prefix("recent_") {
                     if let Ok(idx) = idx_str.parse::<usize>() {
                         copy_recent_item(app, idx);
@@ -555,7 +721,7 @@ mod desktop {
                             let state = app.state::<AppState>();
                             let dir = state.settings.read().await.received_files_dir.clone();
                             if let Some(path) =
-                                crate::files::resolve_dir(&dir, || app.path().desktop_dir().ok())
+                                crate::files::resolve_dir(&dir, || app.path().download_dir().ok())
                             {
                                 if let Err(e) = std::fs::create_dir_all(&path) {
                                     tracing::warn!(
@@ -615,10 +781,18 @@ mod desktop {
             })
             .build(app)?;
 
+        #[cfg(target_os = "macos")]
+        {
+            let title = tray_title_for_transfers(&snapshot.active_transfers);
+            let _ = tray_icon.set_title(Some(title.as_deref().unwrap_or("")));
+        }
+
         let _ = TRAY_HANDLES.set(TrayHandles {
             app: app.clone(),
             tray_icon,
             recent_ids: Mutex::new(recent_ids),
+            transfer_items: Mutex::new(transfer_items),
+            is_ru: Mutex::new(resolve_is_ru(&snapshot.language)),
         });
 
         info!("System tray initialized");
@@ -705,11 +879,124 @@ mod desktop {
                 "Подключено устройств: 2"
             );
         }
+
+        fn make_transfer(
+            direction: &str,
+            bytes: u64,
+            total: u64,
+            status: &str,
+            name: &str,
+        ) -> crate::transfer::TransferProgress {
+            crate::transfer::TransferProgress {
+                id: "t1".into(),
+                name: name.into(),
+                device: "MacBook".into(),
+                direction: direction.into(),
+                bytes,
+                total,
+                status: status.into(),
+            }
+        }
+
+        #[test]
+        fn tray_title_for_transfers_filters_arrows_and_pct() {
+            assert_eq!(tray_title_for_transfers(&[]), None);
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer("send", 1024, 1024 * 1024, "active", "a")]),
+                None
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer(
+                    "receive",
+                    2 * 1024 * 1024,
+                    4 * 1024 * 1024,
+                    "active",
+                    "a"
+                )]),
+                Some("↓ 50%".to_string())
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer(
+                    "send",
+                    999,
+                    10 * 1024 * 1024,
+                    "waiting",
+                    "a"
+                )]),
+                Some("↑ 0%".to_string())
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[
+                    make_transfer("send", 2 * 1024 * 1024, 4 * 1024 * 1024, "active", "a"),
+                    make_transfer("receive", 2 * 1024 * 1024, 4 * 1024 * 1024, "active", "b"),
+                ]),
+                Some("⇅ 50%".to_string())
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer(
+                    "send",
+                    4 * 1024 * 1024,
+                    4 * 1024 * 1024,
+                    "active",
+                    "a"
+                )]),
+                Some("↑ 100%".to_string())
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer(
+                    "send",
+                    4 * 1024 * 1024 - 1,
+                    4 * 1024 * 1024,
+                    "active",
+                    "a"
+                )]),
+                Some("↑ 99%".to_string())
+            );
+            assert_eq!(
+                tray_title_for_transfers(&[make_transfer(
+                    "send",
+                    4 * 1024 * 1024,
+                    4 * 1024 * 1024,
+                    "done",
+                    "a"
+                )]),
+                None
+            );
+        }
+
+        #[test]
+        fn format_transfer_menu_label_formats_active_waiting_and_truncates() {
+            let waiting = make_transfer("receive", 0, 10 * 1024 * 1024, "waiting", "archive.tar.gz");
+            assert_eq!(
+                format_transfer_menu_label(&waiting, false),
+                "↓ archive.tar.gz · Waiting…"
+            );
+            assert_eq!(
+                format_transfer_menu_label(&waiting, true),
+                "↓ archive.tar.gz · Ожидание…"
+            );
+
+            let long_name = "a".repeat(35);
+            let active = make_transfer("send", 5 * 1024 * 1024, 10 * 1024 * 1024, "active", &long_name);
+            let expected_name = format!("{}…", "a".repeat(28));
+            assert_eq!(
+                format_transfer_menu_label(&active, false),
+                format!("↑ {} · 50% (5.0/10.0 MB)", expected_name)
+            );
+            assert_eq!(
+                format_transfer_menu_label(&active, true),
+                format!("↑ {} · 50% (5.0/10.0 МБ)", expected_name)
+            );
+        }
     }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use desktop::{refresh_tray_global, setup_tray};
+pub use desktop::{on_transfer_progress, refresh_tray_global, setup_tray};
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn refresh_tray_global() {}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[allow(dead_code)]
+pub fn on_transfer_progress() {}

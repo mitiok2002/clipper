@@ -1780,6 +1780,47 @@ pub async fn respond_file_offer(id: String, accept: bool) -> Result<bool> {
     Ok(crate::transfer::respond_offer(&id, accept))
 }
 
+/// Currently active or waiting file transfers.
+#[tauri::command]
+pub async fn get_active_transfers() -> Result<Vec<crate::transfer::TransferProgress>> {
+    Ok(crate::transfer::active_transfers())
+}
+
+/// Cancel an active or waiting file transfer.
+#[tauri::command]
+pub async fn cancel_transfer(id: String) -> Result<bool> {
+    Ok(crate::transfer::cancel_transfer(&id))
+}
+
+/// Returns the resolved folder path where received files are saved.
+#[tauri::command]
+pub async fn get_resolved_received_files_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String> {
+    let configured = state.settings.read().await.received_files_dir.clone();
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        Ok(crate::android_bridge::resolve_display_dir(&configured))
+    }
+    #[cfg(desktop)]
+    {
+        let resolved = crate::files::resolve_dir(&configured, || {
+            use tauri::Manager;
+            app.path().download_dir().ok()
+        });
+        Ok(resolved
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    {
+        let _ = app;
+        Ok(configured)
+    }
+}
+
 /// Opens the native folder picker for received files and returns the chosen path (desktop)
 /// or persisted SAF tree URI (Android), or `None` if cancelled / unsupported.
 #[tauri::command]
@@ -1791,7 +1832,10 @@ pub async fn pick_received_files_dir(
     {
         let initial = {
             let s = state.settings.read().await;
-            crate::files::resolve_dir(&s.received_files_dir, || None)
+            crate::files::resolve_dir(&s.received_files_dir, || {
+                use tauri::Manager;
+                app.path().download_dir().ok()
+            })
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
@@ -1831,4 +1875,50 @@ pub async fn pick_received_files_dir(
         let _ = (app, state);
         Ok(None)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccessibilityStatus {
+    pub applicable: bool,
+    pub enabled: bool,
+    pub sideloaded: bool,
+}
+
+#[tauri::command]
+pub async fn get_accessibility_status() -> Result<AccessibilityStatus> {
+    #[cfg(target_os = "android")]
+    {
+        let (enabled, sideloaded) = crate::android_bridge::accessibility_status();
+        Ok(AccessibilityStatus {
+            applicable: true,
+            enabled,
+            sideloaded,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(AccessibilityStatus {
+            applicable: false,
+            enabled: true,
+            sideloaded: false,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn open_accessibility_settings() -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_bridge::open_accessibility_settings();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_app_info_settings() -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_bridge::open_app_info();
+    }
+    Ok(())
 }

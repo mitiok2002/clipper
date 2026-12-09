@@ -194,6 +194,9 @@ pub fn run() {
             commands::setup_vault_with_device_key,
             commands::get_file_offers,
             commands::respond_file_offer,
+            commands::get_active_transfers,
+            commands::cancel_transfer,
+            commands::get_resolved_received_files_dir,
             commands::lock_vault,
             commands::get_screen_lock_info,
             commands::configure_screen_lock,
@@ -204,6 +207,10 @@ pub fn run() {
             // Connection management
             commands::refresh_connections,
             commands::refresh_discovery,
+            // Android Accessibility Service status & deep-links
+            commands::get_accessibility_status,
+            commands::open_accessibility_settings,
+            commands::open_app_info_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -372,6 +379,7 @@ async fn initialize_app(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Initialize data directory first (required for all storage operations)
     init_data_dir(&app_handle)?;
+    transfer::cleanup_stale_cache();
 
     let state = sync_core::state();
     let _init = sync_core::init_lock().await;
@@ -540,7 +548,7 @@ async fn save_received_file(
     #[cfg(desktop)]
     {
         let _ = mime;
-        let dir = match files::resolve_dir(&configured, || sync_core::app().and_then(|a| a.path().desktop_dir().ok())) {
+        let dir = match files::resolve_dir(&configured, || sync_core::app().and_then(|a| a.path().download_dir().ok())) {
             Some(dir) => dir,
             None => {
                 error!("No folder to save received files to");

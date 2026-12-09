@@ -33,7 +33,7 @@ object AccessibilityPrompt {
         return enabled.split(':').any { ComponentName.unflattenFromString(it) == ours }
     }
 
-    private fun isSideloaded(context: Context): Boolean {
+    fun isSideloaded(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val installer = try {
             context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
@@ -87,7 +87,7 @@ object AccessibilityPrompt {
         }
     }
 
-    private fun openAppInfo(context: Context) {
+    fun openAppInfo(context: Context) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(Uri.fromParts("package", context.packageName, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

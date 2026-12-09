@@ -71,6 +71,7 @@ jni = "0.21"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSOpenPanel", "NSSavePanel", "NSApplication"] }

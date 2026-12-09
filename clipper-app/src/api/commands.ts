@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { formatDeviceUnit, t } from '../i18n';
 import type { FileOfferPayload } from './events';
 import type {
+  AccessibilityStatus,
   AppSettings,
   AuthMethod,
   ClipboardEntry,
@@ -13,6 +14,7 @@ import type {
   ScreenLockInfo,
   ScreenLockMode,
   SecretStorageStatus,
+  TransferProgress,
   VaultStatus,
 } from './types';
 
@@ -152,6 +154,14 @@ export async function respondFileOffer(id: string, accept: boolean): Promise<boo
   return invoke('respond_file_offer', { id, accept });
 }
 
+export async function getActiveTransfers(): Promise<TransferProgress[]> {
+  return invoke('get_active_transfers');
+}
+
+export async function cancelTransfer(id: string): Promise<boolean> {
+  return invoke<boolean>('cancel_transfer', { id });
+}
+
 /** Photo folders on this phone, for choosing the screenshot folder (empty on desktop). */
 export async function getMediaFolders(): Promise<string[]> {
   return invoke('get_media_folders');
@@ -172,6 +182,10 @@ export async function updateSettings(settings: AppSettings): Promise<void> {
 
 export async function pickReceivedFilesDir(): Promise<string | null> {
   return invoke<string | null>('pick_received_files_dir');
+}
+
+export async function getResolvedReceivedFilesDir(): Promise<string> {
+  return invoke<string>('get_resolved_received_files_dir');
 }
 
 export async function getDeviceInfo(): Promise<DeviceInfo> {
@@ -355,4 +369,17 @@ export function formatShareResultMessage(result: ShareResult): string {
  */
 export async function handleSharedContent(content: string): Promise<ShareResult> {
   return invoke('handle_shared_content', { content });
+}
+
+// Android Accessibility Service
+export async function getAccessibilityStatus(): Promise<AccessibilityStatus> {
+  return invoke('get_accessibility_status');
+}
+
+export async function openAccessibilitySettings(): Promise<void> {
+  return invoke('open_accessibility_settings');
+}
+
+export async function openAppInfoSettings(): Promise<void> {
+  return invoke('open_app_info_settings');
 }

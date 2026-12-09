@@ -66,6 +66,17 @@ fn hash_file(path: &Path) -> io::Result<(u64, String)> {
     Ok((size, hex::encode(hasher.finalize())))
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub id: String,
+    pub name: String,
+    pub device: String,
+    pub direction: String,
+    pub bytes: u64,
+    pub total: u64,
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct Progress<'a> {
     id: &'a str,
@@ -75,12 +86,71 @@ struct Progress<'a> {
     direction: &'a str,
     bytes: u64,
     total: u64,
-    /// "active", "waiting" (peer offline or user not answered), "done", "failed".
+    /// "active", "waiting" (peer offline or user not answered), "done", "failed", "cancelled".
     status: &'a str,
 }
 
+static ACTIVE_TRANSFERS: LazyLock<Mutex<HashMap<String, TransferProgress>>> = LazyLock::new(Default::default);
+static CANCELLED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+fn is_cancelled(id: &str) -> bool {
+    CANCELLED.lock().unwrap().contains_key(id)
+}
+
+pub fn active_transfers() -> Vec<TransferProgress> {
+    let mut list: Vec<TransferProgress> = ACTIVE_TRANSFERS.lock().unwrap().values().cloned().collect();
+    list.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.device.cmp(&b.device)));
+    list
+}
+
+pub fn cancel_transfer(id: &str) -> bool {
+    CANCELLED.lock().unwrap().insert(id.to_string(), Instant::now());
+    let removed = INCOMING.lock().unwrap().remove(id);
+    if let Some(t) = removed {
+        info!("Cancelled incoming {} from {}", t.name, t.from_device);
+        let _ = std::fs::remove_file(&t.part);
+        emit_progress(Progress {
+            id,
+            name: &t.name,
+            device: &t.from_device,
+            direction: "receive",
+            bytes: (t.count * t.chunk_size as u64).min(t.size),
+            total: t.size,
+            status: "cancelled",
+        });
+        return true;
+    }
+    ACTIVE_TRANSFERS
+        .lock()
+        .unwrap()
+        .values()
+        .any(|entry| entry.id == id)
+}
+
 fn emit_progress(p: Progress) {
-    sync_core::emit("transfer-progress", p);
+    let owned = TransferProgress {
+        id: p.id.to_string(),
+        name: p.name.to_string(),
+        device: p.device.to_string(),
+        direction: p.direction.to_string(),
+        bytes: p.bytes,
+        total: p.total,
+        status: p.status.to_string(),
+    };
+    let key = format!("{}:{}", owned.id, owned.device);
+    {
+        let mut active = ACTIVE_TRANSFERS.lock().unwrap();
+        if owned.status == "active" || owned.status == "waiting" {
+            active.insert(key, owned.clone());
+        } else {
+            active.remove(&key);
+        }
+    }
+    sync_core::emit("transfer-progress", &owned);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::tray::on_transfer_progress();
+    #[cfg(target_os = "android")]
+    let _ = crate::android_bridge::send_transfer_progress(&owned);
 }
 
 /// Sends one request to a peer over the direct file protocol.
@@ -204,6 +274,8 @@ enum ChunksOutcome {
     Complete,
     Corrupt,
     Interrupted,
+    Cancelled,
+    Declined(String),
     Failed(String),
 }
 
@@ -223,8 +295,30 @@ async fn send_to_peer(file: Arc<Outgoing>, peer_id: String, device: String, secr
             status,
         })
     };
+    let cancel_on_peer = || {
+        let peer_id = peer_id.clone();
+        let id = file.id.clone();
+        async move {
+            let _ = request(
+                peer_id,
+                FileRequest {
+                    head: FileRequestHead::Cancel { id },
+                    payload: Vec::new(),
+                },
+            )
+            .await;
+        }
+    };
+
+    progress(0, "active");
 
     loop {
+        if is_cancelled(&file.id) {
+            info!("Cancelled sending {} to {}", file.name, device);
+            cancel_on_peer().await;
+            progress(0, "cancelled");
+            return;
+        }
         if last_progress.elapsed() > GIVE_UP_AFTER {
             warn!("Giving up sending {} to {}: no progress", file.name, device);
             progress(0, "failed");
@@ -259,6 +353,12 @@ async fn send_to_peer(file: Arc<Outgoing>, peer_id: String, device: String, secr
                 last_progress = Instant::now();
                 progress(0, "waiting");
                 tokio::time::sleep(RETRY_DELAY).await;
+                if is_cancelled(&file.id) {
+                    info!("Cancelled sending {} to {}", file.name, device);
+                    cancel_on_peer().await;
+                    progress(0, "cancelled");
+                    return;
+                }
                 continue;
             }
             Ok(FileResponse::Decline { reason }) => {
@@ -269,12 +369,24 @@ async fn send_to_peer(file: Arc<Outgoing>, peer_id: String, device: String, secr
             Ok(other) => {
                 debug!("Unexpected answer to offer from {}: {:?}", device, other);
                 tokio::time::sleep(RETRY_DELAY).await;
+                if is_cancelled(&file.id) {
+                    info!("Cancelled sending {} to {}", file.name, device);
+                    cancel_on_peer().await;
+                    progress(0, "cancelled");
+                    return;
+                }
                 continue;
             }
             Err(e) => {
                 debug!("Offer of {} to {} failed: {}", file.name, device, e);
                 progress(0, "waiting");
                 tokio::time::sleep(RETRY_DELAY).await;
+                if is_cancelled(&file.id) {
+                    info!("Cancelled sending {} to {}", file.name, device);
+                    cancel_on_peer().await;
+                    progress(0, "cancelled");
+                    return;
+                }
                 continue;
             }
         };
@@ -297,17 +409,27 @@ async fn send_to_peer(file: Arc<Outgoing>, peer_id: String, device: String, secr
             ChunksOutcome::Interrupted => {
                 progress(0, "waiting");
                 tokio::time::sleep(RETRY_DELAY).await;
+                if is_cancelled(&file.id) {
+                    info!("Cancelled sending {} to {}", file.name, device);
+                    cancel_on_peer().await;
+                    progress(0, "cancelled");
+                    return;
+                }
+            }
+            ChunksOutcome::Cancelled => {
+                info!("Cancelled sending {} to {}", file.name, device);
+                cancel_on_peer().await;
+                progress(0, "cancelled");
+                return;
+            }
+            ChunksOutcome::Declined(reason) => {
+                info!("{} declined {}: {}", device, file.name, reason);
+                progress(0, "failed");
+                return;
             }
             ChunksOutcome::Failed(e) => {
                 error!("Cannot send {} to {}: {}", file.name, device, e);
-                let _ = request(
-                    peer_id.clone(),
-                    FileRequest {
-                        head: FileRequestHead::Cancel { id: file.id.clone() },
-                        payload: Vec::new(),
-                    },
-                )
-                .await;
+                cancel_on_peer().await;
                 progress(0, "failed");
                 return;
             }
@@ -338,6 +460,9 @@ async fn send_chunks(
     let mut in_flight = FuturesUnordered::new();
     let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
     loop {
+        if is_cancelled(&file.id) {
+            return ChunksOutcome::Cancelled;
+        }
         while in_flight.len() < WINDOW && index < total {
             let (path, size, i) = (file.path.clone(), file.size, index);
             let data = match tokio::task::spawn_blocking(move || read_chunk(&path, size, i)).await {
@@ -365,6 +490,9 @@ async fn send_chunks(
             // Every chunk was stored but no "complete" came back: ask again.
             return ChunksOutcome::Interrupted;
         };
+        if is_cancelled(&file.id) {
+            return ChunksOutcome::Cancelled;
+        }
         match result {
             Ok(FileResponse::Stored) => {
                 acked += 1;
@@ -384,6 +512,7 @@ async fn send_chunks(
             }
             Ok(FileResponse::Complete) => return ChunksOutcome::Complete,
             Ok(FileResponse::Corrupt) => return ChunksOutcome::Corrupt,
+            Ok(FileResponse::Decline { reason }) => return ChunksOutcome::Declined(reason),
             Ok(other) => {
                 debug!("Chunk answer from {}: {:?}", device, other);
                 return ChunksOutcome::Interrupted;
@@ -410,7 +539,6 @@ pub async fn send_bytes(name: &str, mime: Option<&str>, bytes: Vec<u8>) -> Resul
 }
 
 /// A folder in the app's own cache for transfer files.
-#[cfg_attr(desktop, allow(dead_code))]
 fn staging_dir(sub: &str) -> Result<PathBuf, String> {
     let dir = crate::storage::get_data_dir()
         .map_err(|e| e.to_string())?
@@ -418,6 +546,35 @@ fn staging_dir(sub: &str) -> Result<PathBuf, String> {
         .join(sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+/// Best-effort removes leftover partial incoming transfers from app cache on startup.
+pub fn cleanup_stale_cache() {
+    if !INCOMING.lock().unwrap().is_empty() {
+        return;
+    }
+    let Ok(data_dir) = crate::storage::get_data_dir() else {
+        return;
+    };
+    let incoming_dir = data_dir.join("cache").join("incoming");
+    let Ok(entries) = std::fs::read_dir(&incoming_dir) else {
+        return;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(PART_SUFFIX))
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        info!("Cleaned up {} stale incoming transfer file(s)", removed);
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -486,18 +643,34 @@ pub fn pending_offers() -> Vec<PendingOffer> {
 
 /// The user accepted or declined a large incoming file.
 pub fn respond_offer(id: &str, accept: bool) -> bool {
-    let mut incoming = INCOMING.lock().unwrap();
-    let Some(t) = incoming.get_mut(id) else {
-        return false;
+    let cancel_info = {
+        let mut incoming = INCOMING.lock().unwrap();
+        let Some(t) = incoming.get_mut(id) else {
+            return false;
+        };
+        if t.approved.is_some() {
+            return false;
+        }
+        info!("{} {} from {}", if accept { "Accepted" } else { "Declined" }, t.name, t.from_device);
+        t.approved = Some(accept);
+        t.last_activity = Instant::now();
+        if !accept {
+            let _ = std::fs::remove_file(&t.part);
+            Some((t.name.clone(), t.from_device.clone(), t.size))
+        } else {
+            None
+        }
     };
-    if t.approved.is_some() {
-        return false;
-    }
-    info!("{} {} from {}", if accept { "Accepted" } else { "Declined" }, t.name, t.from_device);
-    t.approved = Some(accept);
-    t.last_activity = Instant::now();
-    if !accept {
-        let _ = std::fs::remove_file(&t.part);
+    if let Some((name, device, total)) = cancel_info {
+        emit_progress(Progress {
+            id,
+            name: &name,
+            device: &device,
+            direction: "receive",
+            bytes: 0,
+            total,
+            status: "cancelled",
+        });
     }
     true
 }
@@ -520,6 +693,10 @@ fn prune() {
         let _ = std::fs::remove_file(part);
     }
     COMPLETED
+        .lock()
+        .unwrap()
+        .retain(|_, at| at.elapsed() < INCOMING_IDLE_LIMIT);
+    CANCELLED
         .lock()
         .unwrap()
         .retain(|_, at| at.elapsed() < INCOMING_IDLE_LIMIT);
@@ -561,6 +738,15 @@ pub async fn handle_inbound(peer_id: String, request: FileRequest) -> FileRespon
             if let Some(t) = removed {
                 info!("{} cancelled sending {}", t.from_device, t.name);
                 let _ = std::fs::remove_file(&t.part);
+                emit_progress(Progress {
+                    id: &id,
+                    name: &t.name,
+                    device: &t.from_device,
+                    direction: "receive",
+                    bytes: (t.count * t.chunk_size as u64).min(t.size),
+                    total: t.size,
+                    status: "cancelled",
+                });
             }
             FileResponse::Ok
         }
@@ -581,6 +767,11 @@ async fn on_offer(
     prune();
     if COMPLETED.lock().unwrap().contains_key(&id) {
         return FileResponse::Complete;
+    }
+    if is_cancelled(&id) {
+        return FileResponse::Decline {
+            reason: "cancelled".into(),
+        };
     }
     {
         let mut incoming = INCOMING.lock().unwrap();
@@ -630,7 +821,7 @@ async fn on_offer(
             return FileResponse::Decline { reason: e };
         }
     };
-    let part = part_dir.join(format!(".{}{}", id, PART_SUFFIX));
+    let part = part_dir.join(format!("{}{}", id, PART_SUFFIX));
     let p = part.clone();
     let created = tokio::task::spawn_blocking(move || -> io::Result<()> {
         std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
@@ -684,6 +875,15 @@ async fn on_offer(
         ask_user(offer);
         FileResponse::Wait
     } else {
+        emit_progress(Progress {
+            id: &offer.id,
+            name: &offer.name,
+            device: &offer.from_device,
+            direction: "receive",
+            bytes: 0,
+            total: offer.size,
+            status: "active",
+        });
         FileResponse::Accept { next: 0 }
     }
 }
@@ -695,12 +895,13 @@ fn part_location(configured: &str) -> Result<(PathBuf, String), String> {
         let dir = files::resolve_dir(configured, || {
             sync_core::app().and_then(|a| {
                 use tauri::Manager;
-                a.path().desktop_dir().ok()
+                a.path().download_dir().ok()
             })
         })
         .ok_or("no folder to save received files to")?;
-        // Same folder as the final file, so finishing is a rename.
-        Ok((dir.clone(), dir.to_string_lossy().into_owned()))
+        // Stage partial bytes in local app cache (outside iCloud / user folders)
+        // and move atomically to `dir` when complete.
+        Ok((staging_dir("incoming")?, dir.to_string_lossy().into_owned()))
     }
     #[cfg(mobile)]
     {
@@ -719,6 +920,11 @@ fn ask_user(offer: PendingOffer) {
 }
 
 async fn on_chunk(peer_id: &str, secret: &[u8], id: String, index: u64, payload: Vec<u8>) -> FileResponse {
+    if is_cancelled(&id) {
+        return FileResponse::Decline {
+            reason: "cancelled".into(),
+        };
+    }
     let (part, offset, expected) = {
         let incoming = INCOMING.lock().unwrap();
         let Some(t) = incoming.get(&id) else {
@@ -841,7 +1047,7 @@ async fn save_finished(t: &Incoming) -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
         if crate::android_bridge::save_staged(&t.part, &t.name, &t.mime, &t.dest) {
-            Ok(format!("Download/{}", t.dest))
+            Ok(crate::android_bridge::resolve_display_dir(&t.dest))
         } else {
             let _ = std::fs::remove_file(&t.part);
             Err("sync service not connected".into())
@@ -878,5 +1084,138 @@ mod tests {
         assert_eq!(sha, crate::security::hash_bytes(&bytes));
         assert_eq!(read_chunk(&path, size, 3).unwrap(), vec![7u8; 5]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn active_transfers_tracks_and_sorts() {
+        let id_b = format!("test-active-b-{}", std::process::id());
+        let id_a = format!("test-active-a-{}", std::process::id());
+        emit_progress(Progress {
+            id: &id_b,
+            name: "b.bin",
+            device: "Phone",
+            direction: "send",
+            bytes: 10,
+            total: 100,
+            status: "active",
+        });
+        emit_progress(Progress {
+            id: &id_a,
+            name: "a.bin",
+            device: "Mac",
+            direction: "receive",
+            bytes: 0,
+            total: 50,
+            status: "waiting",
+        });
+
+        let snapshot: Vec<_> = active_transfers()
+            .into_iter()
+            .filter(|t| t.id == id_a || t.id == id_b)
+            .collect();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].id, id_a);
+        assert_eq!(snapshot[1].id, id_b);
+
+        emit_progress(Progress {
+            id: &id_a,
+            name: "a.bin",
+            device: "Mac",
+            direction: "receive",
+            bytes: 50,
+            total: 50,
+            status: "done",
+        });
+        emit_progress(Progress {
+            id: &id_b,
+            name: "b.bin",
+            device: "Phone",
+            direction: "send",
+            bytes: 0,
+            total: 100,
+            status: "failed",
+        });
+
+        let after: Vec<_> = active_transfers()
+            .into_iter()
+            .filter(|t| t.id == id_a || t.id == id_b)
+            .collect();
+        assert!(after.is_empty());
+    }
+
+    #[test]
+    fn cancel_transfer_handles_incoming_outgoing_and_unknown() {
+        let pid = std::process::id();
+        let incoming_id = format!("test-cancel-in-{}", pid);
+        let outgoing_id = format!("test-cancel-out-{}", pid);
+        let unknown_id = format!("test-cancel-unknown-{}", pid);
+
+        let part = std::env::temp_dir().join(format!("clipper-cancel-{}.part", pid));
+        std::fs::write(&part, b"partial").unwrap();
+        INCOMING.lock().unwrap().insert(
+            incoming_id.clone(),
+            Incoming {
+                peer_id: "peer-1".into(),
+                from_device: "MacBook".into(),
+                name: "archive.zip".into(),
+                mime: "application/zip".into(),
+                size: 2048,
+                sha256: "0".repeat(64),
+                chunk_size: 1024,
+                total: 2,
+                part: part.clone(),
+                dest: "Clipper".into(),
+                received: vec![true, false],
+                count: 1,
+                last_activity: Instant::now(),
+                last_emit: Instant::now(),
+                approved: Some(true),
+            },
+        );
+        emit_progress(Progress {
+            id: &incoming_id,
+            name: "archive.zip",
+            device: "MacBook",
+            direction: "receive",
+            bytes: 1024,
+            total: 2048,
+            status: "active",
+        });
+
+        assert!(cancel_transfer(&incoming_id));
+        assert!(is_cancelled(&incoming_id));
+        assert!(!part.exists());
+        assert!(!INCOMING.lock().unwrap().contains_key(&incoming_id));
+        assert!(!active_transfers().iter().any(|t| t.id == incoming_id));
+
+        emit_progress(Progress {
+            id: &outgoing_id,
+            name: "video.mp4",
+            device: "Phone",
+            direction: "send",
+            bytes: 512,
+            total: 4096,
+            status: "active",
+        });
+        assert!(cancel_transfer(&outgoing_id));
+        assert!(is_cancelled(&outgoing_id));
+
+        assert!(!cancel_transfer(&unknown_id));
+        assert!(is_cancelled(&unknown_id));
+
+        // Clean up global maps for test isolation
+        emit_progress(Progress {
+            id: &outgoing_id,
+            name: "video.mp4",
+            device: "Phone",
+            direction: "send",
+            bytes: 0,
+            total: 4096,
+            status: "cancelled",
+        });
+        let mut cancelled = CANCELLED.lock().unwrap();
+        cancelled.remove(&incoming_id);
+        cancelled.remove(&outgoing_id);
+        cancelled.remove(&unknown_id);
     }
 }

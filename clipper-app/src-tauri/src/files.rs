@@ -44,7 +44,7 @@ pub fn guess_mime(name: &str) -> &'static str {
     }
 }
 
-/// The configured folder (`~` expanded), or the default (the Desktop) when empty.
+/// The configured folder (`~` expanded), or the default (Downloads) when empty.
 pub fn resolve_dir(configured: &str, default: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     let configured = configured.trim();
     if configured.is_empty() {
@@ -98,9 +98,53 @@ pub fn save_unique(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> 
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many files with this name"))
 }
 
+/// Best-effort clears the macOS `UF_HIDDEN` flag so moved files are visible in Finder.
+#[cfg(target_os = "macos")]
+fn clear_hidden_flag(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: `c_path` is NUL-terminated and `st` is valid out-memory for `libc::stat`.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        if libc::stat(c_path.as_ptr(), &mut st) == 0 && (st.st_flags & libc::UF_HIDDEN) != 0 {
+            let _ = libc::chflags(c_path.as_ptr(), st.st_flags & !libc::UF_HIDDEN);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clear_hidden_flag(_path: &Path) {}
+
+/// Copies `from` into a newly created `candidate` without overwriting.
+/// Returns `Ok(false)` if `candidate` already exists.
+fn copy_new_file(from: &Path, candidate: &Path) -> io::Result<bool> {
+    let mut dst = match OpenOptions::new().write(true).create_new(true).open(candidate) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let copy_res = (|| -> io::Result<()> {
+        let mut src = std::fs::File::open(from)?;
+        io::copy(&mut src, &mut dst)?;
+        dst.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = std::fs::remove_file(candidate);
+        return Err(e);
+    }
+    std::fs::remove_file(from)?;
+    Ok(true)
+}
+
 /// Moves a finished file into `dir` under `name` without overwriting anything
 /// ("name.jpg", then "name (1).jpg", ...).
 pub fn move_unique(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
     let name = sanitize_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{}", ext)),
@@ -112,19 +156,32 @@ pub fn move_unique(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         } else {
             dir.join(format!("{} ({}){}", stem, n, ext))
         };
-        // A hard link never replaces an existing file; fall back to rename where
-        // links are not supported (some external drives).
+        // A hard link never replaces an existing file; fall back to rename and
+        // finally copy+delete across filesystems (e.g., external drives).
         match std::fs::hard_link(from, &candidate) {
             Ok(()) => {
                 std::fs::remove_file(from)?;
+                clear_hidden_flag(&candidate);
                 return Ok(candidate);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) if !candidate.exists() => {
-                std::fs::rename(from, &candidate)?;
-                return Ok(candidate);
+            Err(_) => {
+                if candidate.exists() {
+                    continue;
+                }
+                match std::fs::rename(from, &candidate) {
+                    Ok(()) => {
+                        clear_hidden_flag(&candidate);
+                        return Ok(candidate);
+                    }
+                    Err(_) => {
+                        if copy_new_file(from, &candidate)? {
+                            clear_hidden_flag(&candidate);
+                            return Ok(candidate);
+                        }
+                    }
+                }
             }
-            Err(_) => continue,
         }
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many files with this name"))
@@ -183,5 +240,47 @@ mod tests {
         assert_eq!(resolve_dir("/tmp/x", desktop), Some(PathBuf::from("/tmp/x")));
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         assert_eq!(resolve_dir("~/Pictures", desktop), Some(home.join("Pictures")));
+    }
+
+    #[test]
+    fn move_unique_creates_destination_dir() {
+        let base = std::env::temp_dir().join(format!("clipper-move-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("incoming.part");
+        std::fs::write(&src, b"hello").unwrap();
+        let dest_dir = base.join("nested").join("Downloads");
+        let moved = move_unique(&src, &dest_dir, "report.txt").unwrap();
+        assert_eq!(moved, dest_dir.join("report.txt"));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"hello");
+        assert!(!src.exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn move_unique_clears_macos_hidden_flag() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("clipper-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join(".hidden.clipper-part");
+        std::fs::write(&src, b"payload").unwrap();
+
+        let c_src = CString::new(src.as_os_str().as_bytes()).unwrap();
+        unsafe {
+            assert_eq!(libc::chflags(c_src.as_ptr(), libc::UF_HIDDEN), 0);
+        }
+
+        let moved = move_unique(&src, &dir, "visible.apk").unwrap();
+        let c_moved = CString::new(moved.as_os_str().as_bytes()).unwrap();
+        unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            assert_eq!(libc::stat(c_moved.as_ptr(), &mut st), 0);
+            assert_eq!(st.st_flags & libc::UF_HIDDEN, 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

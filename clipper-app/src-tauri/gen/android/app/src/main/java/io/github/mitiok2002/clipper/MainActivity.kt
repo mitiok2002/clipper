@@ -49,8 +49,6 @@ class MainActivity : TauriActivity() {
     ClipperSyncService.start(this)
   }
 
-  private var promptedThisLaunch = false
-
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) ClipboardReadActivity.readNow(this)
@@ -61,11 +59,7 @@ class MainActivity : TauriActivity() {
     applyTheme(lastTheme)
     // Photo access may have been granted in system settings meanwhile.
     ClipperSyncService.onMediaPermissionChanged()
-    // Once per launch, like Key Mapper: ask for copy detection if it is off.
-    if (!promptedThisLaunch) {
-      promptedThisLaunch = true
-      window.decorView.postDelayed({ if (!isFinishing) AccessibilityPrompt.showIfNeeded(this) }, 800)
-    }
+    ClipperSyncService.reportAccessibilityStatus()
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

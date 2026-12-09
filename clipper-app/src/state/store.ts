@@ -1,4 +1,5 @@
 import type {
+  AccessibilityStatus,
   AppSettings,
   AuthMethod,
   ClipboardEntry,
@@ -8,6 +9,7 @@ import type {
   PairedPeer,
   PairingSession,
   SecretStorageStatus,
+  TransferProgress,
   VaultStatus,
 } from '../api/types';
 
@@ -74,6 +76,12 @@ export interface AppState {
   // Share intent state (Android "share with" functionality)
   // Stores content received from share intent while vault is locked
   pendingShare: string | null;
+
+  // Android Accessibility Service status
+  accessibilityStatus: AccessibilityStatus;
+
+  // Active file transfers
+  transfers: TransferProgress[];
 }
 
 type StateListener<K extends keyof AppState> = (value: AppState[K]) => void;
@@ -82,6 +90,7 @@ class Store {
   private state: AppState;
   private listeners: Map<keyof AppState, Set<StateListener<any>>> = new Map();
   private toastTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private transferTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   constructor() {
     this.state = {
@@ -141,6 +150,14 @@ class Store {
       appVersion: '',
       // Share intent state (Android)
       pendingShare: null,
+      // Android Accessibility Service status
+      accessibilityStatus: {
+        applicable: false,
+        enabled: true,
+        sideloaded: false,
+      },
+      // Active file transfers
+      transfers: [],
     };
   }
 
@@ -279,6 +296,65 @@ class Store {
     this.update('pairedPeers', (peers) =>
       peers.map((p) => (p.peer_id === peerId ? { ...p, device_name: deviceName } : p)),
     );
+  }
+
+  private transferKey(t: Pick<TransferProgress, 'id' | 'device'>): string {
+    return `${t.id}:${t.device}`;
+  }
+
+  private scheduleTransferRemoval(key: string, status: TransferProgress['status']): void {
+    if (status !== 'done' && status !== 'failed') return;
+    const delay = status === 'done' ? 3000 : 5000;
+    const timerId = setTimeout(() => {
+      this.transferTimers.delete(key);
+      this.update('transfers', (list) => list.filter((t) => this.transferKey(t) !== key));
+    }, delay);
+    this.transferTimers.set(key, timerId);
+  }
+
+  upsertTransfer(p: TransferProgress): void {
+    const key = this.transferKey(p);
+    const existingTimer = this.transferTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.transferTimers.delete(key);
+    }
+
+    if (p.status === 'cancelled') {
+      this.update('transfers', (list) => list.filter((t) => this.transferKey(t) !== key));
+      return;
+    }
+
+    this.update('transfers', (list) => {
+      const idx = list.findIndex((t) => this.transferKey(t) === key);
+      if (idx >= 0) {
+        const updated = [...list];
+        updated[idx] = p;
+        return updated;
+      }
+      return [...list, p];
+    });
+
+    this.scheduleTransferRemoval(key, p.status);
+  }
+
+  setActiveTransfers(list: TransferProgress[]): void {
+    for (const timerId of this.transferTimers.values()) {
+      clearTimeout(timerId);
+    }
+    this.transferTimers.clear();
+
+    const active = list.filter((t) => t.status !== 'cancelled');
+    const activeKeys = new Set(active.map((t) => this.transferKey(t)));
+    const recentFinished = this.state.transfers.filter(
+      (t) => (t.status === 'done' || t.status === 'failed') && !activeKeys.has(this.transferKey(t)),
+    );
+    const next = [...active, ...recentFinished];
+    this.set('transfers', next);
+
+    for (const item of next) {
+      this.scheduleTransferRemoval(this.transferKey(item), item.status);
+    }
   }
 }
 

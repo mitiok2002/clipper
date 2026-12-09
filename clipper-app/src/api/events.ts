@@ -1,5 +1,6 @@
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AccessibilityStatus,
   ClipboardBroadcastPayload,
   ClipboardEntry,
   ClipboardSendFailedPayload,
@@ -10,6 +11,7 @@ import type {
   PairingPinPayload,
   PairingRequestPayload,
   PeerNameUpdatedPayload,
+  TransferProgress,
   VaultStatus,
 } from './types';
 
@@ -60,6 +62,7 @@ interface EventListeners {
   settingsChanged: EventHandler<SettingsChangedPayload>[];
   fileReceived: EventHandler<FileReceivedPayload>[];
   fileOffer: EventHandler<FileOfferPayload>[];
+  transferProgress: EventHandler<TransferProgress>[];
 }
 
 class EventManager {
@@ -83,6 +86,7 @@ class EventManager {
     settingsChanged: [],
     fileReceived: [],
     fileOffer: [],
+    transferProgress: [],
   };
 
   private unlistenFns: UnlistenFn[] = [];
@@ -146,6 +150,9 @@ class EventManager {
       listen<FileOfferPayload>('file-offer', (e) => {
         this.listeners.fileOffer.forEach((fn) => fn(e.payload));
       }),
+      listen<TransferProgress>('transfer-progress', (e) => {
+        this.listeners.transferProgress.forEach((fn) => fn(e.payload));
+      }),
     ]);
   }
 
@@ -169,4 +176,8 @@ export const eventManager = new EventManager();
 
 export function onNavigate(callback: (view: string) => void): Promise<UnlistenFn> {
   return listen<string>('navigate', (e) => callback(e.payload));
+}
+
+export function onAccessibilityStatus(callback: (status: AccessibilityStatus) => void): Promise<UnlistenFn> {
+  return listen<AccessibilityStatus>('accessibility-status', (e) => callback(e.payload));
 }

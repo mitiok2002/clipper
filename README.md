@@ -1,210 +1,185 @@
-# DecentPaste
+# Clipper
 
-**Universal Clipboard for Every Device** — A cross-platform clipboard sharing app that works like Apple's Universal Clipboard, but for all platforms.
-
-[![Stable](https://img.shields.io/badge/Status-Stable-teal.svg)](https://github.com/decentpaste/decentpaste/releases)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%20v2-24C8D8.svg)](https://tauri.app)
-[![libp2p](https://img.shields.io/badge/Powered%20by-libp2p-blue.svg)](https://libp2p.io)
-
-> 🆕 **New Release** — Actively developed with community feedback. [Share your ideas!](https://github.com/decentpaste/decentpaste/issues)
-
-<p align="center">
-  <img src="website/assets/og-image.png" alt="DecentPaste Screenshot" width="600">
-</p>
-
-## What is DecentPaste?
-
-DecentPaste lets you seamlessly share your clipboard between all your devices over your local network. Copy on your laptop, paste on your phone. No cloud servers, no accounts, no subscriptions — just secure, peer-to-peer clipboard sync.
-
-### Key Features
-
-- **Cross-Platform** — Works on Windows, macOS, Linux, Android, and iOS
-- **Decentralized** — No central server; devices connect directly via P2P
-- **Auto-Discovery** — Devices find each other automatically on your local network
-- **End-to-End Encrypted** — AES-256-GCM encryption; only paired devices can read your clipboard
-- **Secure Pairing** — 6-digit PIN verification with X25519 key exchange
-- **Lightweight** — Small binary size (~15MB) thanks to Tauri
-- **Open Source** — Apache 2.0 licensed
-
-## How It Works
-
-1. **Discovery**: Devices find each other using mDNS
-2. **Pairing**: One-time secure pairing with PIN verification establishes a shared secret
-3. **Sync**: Clipboard changes are encrypted and broadcast to paired devices
-4. **Receive**: Paired devices decrypt and update their clipboard automatically
-
-## Installation
-
-### Pre-built Binaries
-
-Download the latest release for your platform:
-
-| Platform | Download                                                                         |
-|----------|----------------------------------------------------------------------------------|
-| Windows  | [DecentPaste-x.x.x-windows](https://github.com/decentpaste/decentpaste/releases) |
-| macOS    | [DecentPaste-x.x.x-macos](https://github.com/decentpaste/decentpaste/releases)   |
-| Linux    | [DecentPaste-x.x.x-linux](https://github.com/decentpaste/decentpaste/releases)   |
-| Android  | [DecentPaste-x.x.x-android](https://github.com/decentpaste/decentpaste/releases) |
-| iOS      | Coming soon                                                                      |
-
-### Build from Source
-
-**Prerequisites:**
-- [Rust](https://rustup.rs/) (1.70+)
-- [Node.js](https://nodejs.org/) (18+)
-- [Yarn](https://yarnpkg.com/)
-- Platform-specific requirements for [Tauri](https://tauri.app/start/prerequisites/)
-
-```bash
-# Clone the repository
-git clone https://github.com/decentpaste/decentpaste.git
-cd decentpaste/decentpaste-app
-
-# Install dependencies
-yarn install
-
-# Run in development mode
-yarn tauri dev
-
-# Build for production
-yarn tauri build
-```
-
-## Usage
-
-### Getting Started
-
-1. **Install** DecentPaste on two or more devices
-2. **Ensure** devices are on the same local network (Wi-Fi/LAN)
-3. **Open** the app — devices will discover each other automatically
-4. **Pair** devices using the 6-digit PIN (out-of-band MITM protection)
-5. **Copy** on one device, **paste** on another!
-
-### Pairing Devices
-
-1. On Device A: Go to **Devices** → Click **Pair** next to the discovered device
-2. On Device B: Accept the pairing request
-3. Both devices display a **6-digit PIN** — verify they match
-4. Confirm on Device A
-5. Done! Devices are now paired and will sync automatically
-
-### Mobile Usage
-
-On Android/iOS, clipboard access is restricted for privacy. To share content:
-
-**Direct share**: Select text in any app → Share → Choose **DecentPaste**
-   Sent directly to paired devices — no clipboard involved.
-
-**Note**: Keep the app open on both devices during pairing (background connections are not supported).
-
-## Security
-
-> **📖 [Read the full Security Documentation →](SECURITY.md)**
->
-> Includes architecture diagrams, threat model, and vulnerability reporting.
-
-DecentPaste is designed with security as a priority:
-
-| Layer            | Technology                     | Purpose                                   |
-|------------------|--------------------------------|-------------------------------------------|
-| **Key Exchange** | X25519 ECDH                    | Shared secrets derived, never transmitted |
-| **Encryption**   | AES-256-GCM                    | Authenticated encryption for clipboard    |
-| **Storage**      | Hardware-backed (TEE/Keychain) | Platform-native secure key storage        |
-| **Transport**    | libp2p Noise                   | Encrypted P2P connections                 |
-
-**Key security properties:**
-- **Local-only**: Data never leaves your network (mDNS discovery)
-- **Zero-knowledge pairing**: 6-digit PIN + ECDH key exchange
-- **Per-peer encryption**: Each device pair has a unique key
-- **Auto-lock**: Vault locks after configurable inactivity
-
-## Tech Stack
-
-| Component         | Technology                                                                                         |
-|-------------------|----------------------------------------------------------------------------------------------------|
-| **App Framework** | [Tauri v2](https://tauri.app)                                                                      |
-| **Backend**       | Rust                                                                                               |
-| **Frontend**      | TypeScript + [Tailwind CSS v4](https://tailwindcss.com)                                            |
-| **Networking**    | [libp2p](https://libp2p.io) (mDNS, gossipsub, request-response)                                    |
-| **Encryption**    | [aes-gcm](https://crates.io/crates/aes-gcm), [x25519-dalek](https://crates.io/crates/x25519-dalek) |
-
-## Development
-
-### Running Two Instances (Testing)
-
-```bash
-# Terminal 1 - desktop
-cd decentpaste-app
-yarn tauri dev
-
-# Terminal 2 - android
-yarn tauri android dev
-
-# Terminal 3 - iOS
-yarn tauri ios dev
-```
-
-### Architecture Documentation
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed technical documentation.
-
-## Project Status
-
-**DecentPaste** — actively developed.
-
-| Aspect                 | Status                                                     |
-|------------------------|------------------------------------------------------------|
-| **Core functionality** | ✅ Reliable for daily use                                   |
-| **Cryptography**       | ✅ (X25519 ECDH, AES-256-GCM, Argon2id)                     |
-| **Privacy**            | ✅ Local-only — data never leaves your network              |
-| **Security**           | ✅ Hardware-backed storage (TEE/Keychain) with PIN fallback |
-| **Active Development** | 🚀 New features shipping regularly                         |
-
-The local-only design (mDNS) significantly limits the attack surface compared to cloud-based alternatives. Security issues? [Open an issue](https://github.com/decentpaste/decentpaste/issues) — I respond promptly.
-
-## Roadmap
-
-- [ ] Image and file clipboard support
-- [ ] Internet relay for cross-network sync (leverages libp2p Kademlia DHT)
-- [x] Hardware-backed vault security (TEE/Secure Enclave/Keychain)
-- [x] Zeroization: Keys cleared from memory on lock
-- [x] Encrypted vault storage
-- [x] Persistent clipboard history
-- [x] System tray improvements
-
-## Contributing
-
-Contributions are welcome! Please read our contributing guidelines before submitting PRs.
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'use conventional commits'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## License
-
-This project is licensed under the **Apache License 2.0** — see the [LICENSE](LICENSE) file for details.
-
-### Trademark
-
-"DecentPaste" and the DecentPaste logo are trademarks. See [TRADEMARK.md](TRADEMARK.md) for usage guidelines.
-
-**Note**: The Apache 2.0 license grants rights to the code but does not grant rights to use the DecentPaste trademarks or logos.
-
-## Acknowledgments
-
-- [Tauri](https://tauri.app) — For the amazing cross-platform framework
-- [libp2p](https://libp2p.io) — For decentralized networking
-- [RustCrypto](https://github.com/RustCrypto) — For cryptographic primitives
+[English](#english) | [Русский](#русский)
 
 ---
 
-<p align="center">
-  <b>DecentPaste</b> — Your clipboard, everywhere.
-  <br>
-  <a href="https://github.com/decentpaste/decentpaste">GitHub</a> ·
-  <a href="https://github.com/decentpaste/decentpaste/issues">Issues</a> ·
-  <a href="https://github.com/decentpaste/decentpaste/releases">Releases</a>
-</p>
+## English
+
+**Clipper** is a cross-platform P2P clipboard, screenshot, and file sharing app for **macOS** and **Android**. It works directly over your local Wi-Fi network without cloud servers or accounts (a fork of [DecentPaste](https://github.com/decentpaste/decentpaste) built with **Tauri v2** and **libp2p**).
+
+### Features
+
+- **Real-time clipboard sync:** text and images (up to **12 MB**, with configurable compression).
+- **Android screenshots straight to Mac clipboard:** automatically send new screenshots directly to the clipboard (`Clipboard`) for instant `⌘V`, `As file`, or `Clipboard & file`.
+- **File transfers:** quick file sharing between paired devices with a native system folder picker.
+- **24-hour offline history buffer:** up to 20 recent items are queued for offline devices and delivered once reconnected (items older than 5 minutes are added to **History** without overwriting the active OS clipboard).
+- **macOS Menu Bar workflow:** lives in the **Menu Bar** (without a Dock icon) with a quick menu (`Send File…`, `Open Downloads Folder`, device status, 5-item `Recent` submenu, `Settings…`, `Quit`) and a configurable global shortcut (`⌘⇧D` by default).
+- **End-to-end encryption:** **X25519** key exchange and **AES-256-GCM** encryption per paired peer; automatic local network discovery via **mDNS**.
+- **Security & UI:** Light / Dark / System themes, English & Russian localization, optional screen lock (**PIN code**, **Touch ID** on macOS, **Biometrics** on Android) without resetting the vault, and skipping password-manager secrets.
+
+### Quick Install & First Setup
+
+#### 1. macOS
+
+1. Download the `.dmg` image (e.g. `Clipper_0.8.1_aarch64.dmg`) and drag **Clipper.app** into **Applications**.
+2. On first launch of an unsigned local build, macOS Gatekeeper may block the app:
+   - Open **System Settings → Privacy & Security** and click **Open Anyway**, **or** run in Terminal:
+     ```bash
+     xattr -cr /Applications/Clipper.app
+     ```
+3. Launch **Clipper**, enter a device name (visible to your other devices), and finish setup.
+4. The Clipper icon appears in the **Menu Bar** at the top right. Optionally enable **Launch at login** under **Settings → System**.
+
+> App data and the encrypted vault on macOS are stored at:
+> `~/Library/Application Support/io.github.mitiok2002.clipper`
+
+#### 2. Android
+
+> Because the Android build is installed manually from an `.apk` (sideload), Android requires allowing installation and enabling the Accessibility Service for background clipboard monitoring.
+
+1. Download the `.apk` (e.g. `Clipper-0.8.1-arm64-release.apk`) and open it on your phone.
+2. If **Google Play Protect** shows a warning for an unrecognized developer, tap **More details → Install anyway** (the `.idsig` file is not needed for installation).
+3. Open **Clipper** and enter a device name.
+4. **Enable Accessibility Service** (required on Android 10+ to read copied text in the background):
+   1. On the Clipper Home banner, tap **Open Accessibility**.
+   2. Find **Clipper** under downloaded services and attempt to toggle it on once — Android will block it and show a restricted-settings warning (this is expected). Tap OK and return to Clipper.
+   3. On the same banner, tap **App Info**:
+      - **Stock Android / Pixel / Samsung:** tap the **⋮** menu in the top-right corner of App Info → **Allow restricted settings**.
+      - **OnePlus (OxygenOS) / Realme / OPPO:** scroll to the bottom of App Info and enable **Allow restricted settings** (the toggle only appears after attempting step 2).
+   4. Tap **Open Accessibility** again and enable **Clipper**. You can also check its status anytime under **Settings → System → Accessibility Service**.
+5. **Recommended for reliable background sync:** open **App Info → Battery** and select **Unrestricted** (disable battery optimization), and allow autostart if your device OEM restricts background apps.
+
+#### 3. Pairing Devices
+
+1. Make sure your Mac and Android phone are on the **same local Wi-Fi network** (with client/AP isolation disabled).
+2. Keep Clipper open on both devices and go to **Devices → Discovered Devices**.
+3. Tap **Pair** next to the other device.
+4. Verify the 6-digit code in **Confirm PIN** matches on both screens and confirm pairing.
+
+Once paired, copied text and images sync automatically.
+
+### Build from Source
+
+Prerequisites: Node.js + Yarn, Rust toolchain, Android SDK / NDK (for Android), and Xcode Command Line Tools (for macOS).
+
+```bash
+git clone https://github.com/mitiok2002/clipper.git
+cd clipper/clipper-app
+yarn install
+```
+
+```bash
+# Development mode (desktop)
+yarn tauri dev
+
+# Frontend type-check & build (TypeScript + Vite)
+yarn build
+
+# Rust backend tests
+cd src-tauri && cargo test
+
+# Release build for macOS (.app + .dmg)
+yarn tauri build
+
+# Release APK build for Android (aarch64)
+yarn tauri android build --apk --target aarch64
+```
+
+### Documentation & License
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — application architecture and sync protocol.
+- [SECURITY.md](SECURITY.md) — threat model and end-to-end encryption details.
+- License: [Apache-2.0](LICENSE).
+- Built as a fork of **DecentPaste**, powered by **Tauri v2** and **libp2p**.
+
+---
+
+## Русский
+
+**Clipper** — кроссплатный P2P-менеджер общего буфера обмена, скриншотов и файлов для **macOS** и **Android**. Работает напрямую по локальной Wi-Fi сети без облачных серверов и аккаунтов (форк [DecentPaste](https://github.com/decentpaste/decentpaste) на базе **Tauri v2** и **libp2p**).
+
+### Основные возможности
+
+- **Синхронизация буфера обмена в реальном времени:** текст и изображения (до **12 МБ**, с настраиваемым сжатием).
+- **Скриншоты с Android прямо в буфер Mac:** автоматическая отправка новых скриншотов сразу в буфер обмена (`В буфер`) для мгновенного `⌘V`, `Как файл` или `В буфер и файлом`.
+- **Передача файлов:** быстрая отправка файлов между связанными устройствами с выбором папки загрузки через системный диалог.
+- **Офлайн-буфер истории (24 часа):** до 20 последних записей сохраняются для офлайн-устройств и доезжают после восстановления связи (записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
+- **Удобный доступ на macOS:** приложение живёт в **Menu Bar** (без иконки в Dock) с меню быстрого доступа (`Отправить файл…`, `Открыть папку загрузки`, статус устройств, `Недавнее` на 5 записей, `Настройки…`, `Выход`) и настраиваемой глобальной горячей клавишей (по умолчанию `⌘⇧D`).
+- **Сквозное шифрование (E2E):** обмен ключами по **X25519** и шифрование **AES-256-GCM** отдельно для каждого связанного устройства; автоматическое обнаружение в локальной сети через **mDNS**.
+- **Безопасность и интерфейс:** светлая / тёмная / системная темы, русский и английский языки, опциональная блокировка экрана (**PIN-код**, **Touch ID** на macOS, **Отпечаток** на Android) без сброса хранилища, пропуск паролей из буфера.
+
+### Быстрая установка и первичная настройка
+
+#### 1. macOS
+
+1. Скачайте образ `.dmg` (например, `Clipper_0.8.1_aarch64.dmg`) и перетащите **Clipper.app** в папку **Программы (Applications)**.
+2. При первом запуске неподписанного локального билда macOS Gatekeeper может заблокировать приложение:
+   - Откройте **Системные настройки → Конфиденциальность и безопасность** и нажмите **«Всё равно открыть»**, **или** выполните в Терминале:
+     ```bash
+     xattr -cr /Applications/Clipper.app
+     ```
+3. Запустите **Clipper**, введите имя устройства (оно будет видно на телефоне) и завершите настройку.
+4. Иконка Clipper появится в строке меню (**Menu Bar**) справа вверху. При желании включите **«Запускать при входе»** в **Настройки → Система**.
+
+> Данные и зашифрованное хранилище на macOS лежат в:
+> `~/Library/Application Support/io.github.mitiok2002.clipper`
+
+#### 2. Android
+
+> На Android приложение устанавливается из `.apk` вручную (sideload), поэтому система потребует разрешить установку и включить Спецвозможности для фонового отслеживания буфера.
+
+1. Скачайте `.apk` (например, `Clipper-0.8.1-arm64-release.apk`) и откройте файл на телефоне.
+2. Если **Google Play Защита** покажет предупреждение о неизвестном разработчике, нажмите **Подробнее → Всё равно установить** (файл `.idsig` для установки не требуется).
+3. Откройте **Clipper** и задайте имя устройства.
+4. **Включите Спецвозможности (Accessibility Service)** — без этого Android 10+ не позволяет читать буфер обмена в фоне:
+   1. На главном экране Clipper в баннере нажмите **«Открыть спецвозможности»**.
+   2. Найдите **Clipper** в списке скачанных сервисов и **попробуйте один раз включить переключатель** — Android заблокирует настройку и покажет предупреждение об ограниченном доступе (так и должно быть). Нажмите **ОК** и вернитесь в Clipper.
+   3. В том же баннере Clipper нажмите **«О приложении»**:
+      - **Чистый Android / Pixel / Samsung:** нажмите меню **⋮** в правом верхнем углу экрана «О приложении» → **«Разрешить настройки с ограниченным доступом»**.
+      - **OnePlus (OxygenOS) / Realme / OPPO:** пролистайте экран «О приложении» в самый низ и включите тумблер **«Разрешить настройки с ограниченным доступом»** (пункт появляется только после попытки из шага 2).
+   4. Снова нажмите **«Открыть спецвозможности»** и включите сервис **Clipper**. Статус сервиса также всегда виден в **Настройки → Система → Спецвозможности**.
+5. **Рекомендуется для стабильной работы в фоне:** в экране **«О приложении» → Батарея** выберите **«Не ограничивать»** (без оптимизации батареи) и разрешите автозапуск, если оболочка телефона ограничивает фоновые приложения.
+
+#### 3. Сопряжение устройств
+
+1. Убедитесь, что Mac и Android находятся в **одной локальной Wi-Fi сети** (и на роутере не включена изоляция клиентов / AP Isolation).
+2. Держите Clipper открытым на обоих устройствах и перейдите во вкладку **Устройства → Найденные устройства**.
+3. Нажмите **«Связать»** рядом с нужным устройством.
+4. Сверьте 6-значный код в окне **«Подтвердите PIN»** на обоих экранах и подтвердите сопряжение.
+
+После этого текстовый буфер и изображения начнут синхронизироваться автоматически.
+
+### Сборка из исходников
+
+Требования: Node.js + Yarn, Rust toolchain, Android SDK / NDK (для Android), Xcode Command Line Tools (для macOS).
+
+```bash
+git clone https://github.com/mitiok2002/clipper.git
+cd clipper/clipper-app
+yarn install
+```
+
+```bash
+# Режим разработки (desktop)
+yarn tauri dev
+
+# Проверка и сборка фронтенда (TypeScript + Vite)
+yarn build
+
+# Тесты Rust-бэкенда
+cd src-tauri && cargo test
+
+# Релизная сборка для macOS (.app + .dmg)
+yarn tauri build
+
+# Релизная сборка APK для Android (aarch64)
+yarn tauri android build --apk --target aarch64
+```
+
+### Документация и лицензия
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — архитектура приложения и протокола синхронизации.
+- [SECURITY.md](SECURITY.md) — модель угроз и устройство сквозного шифрования.
+- Лицензия: [Apache-2.0](LICENSE).
+- Основано на проекте **DecentPaste**, с использованием **Tauri v2** и **libp2p**.

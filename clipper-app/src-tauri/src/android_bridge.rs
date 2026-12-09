@@ -21,7 +21,7 @@
 //!   Rust -> service (also): {"t":"offer","id":"...","name":"a.mp4","size":123,"from":"MacBook"}
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -106,6 +106,124 @@ enum Message {
         #[serde(default)]
         error: Option<String>,
     },
+    /// Whether the Accessibility Service is enabled and whether the APK was sideloaded.
+    Accessibility {
+        enabled: bool,
+        #[serde(default)]
+        sideloaded: bool,
+    },
+    /// Ask the service to open Android Accessibility settings for our service.
+    #[serde(rename = "openaccessibility")]
+    OpenAccessibility,
+    /// Ask the service to open Android App Info settings (for Allow restricted settings).
+    #[serde(rename = "openappinfo")]
+    OpenAppInfo,
+    /// Real Downloads relative path reported by the service on connect.
+    #[serde(rename = "defaultfolder")]
+    DefaultFolder { path: String },
+    /// User tapped Cancel on a transfer progress notification.
+    #[serde(rename = "canceltransfer")]
+    CancelTransfer { id: String },
+    /// File transfer progress pushed to the Android service for notification updates.
+    #[serde(rename = "progress")]
+    TransferProgress {
+        id: String,
+        name: String,
+        device: String,
+        direction: String,
+        bytes: u64,
+        total: u64,
+        status: String,
+    },
+}
+
+/// Real Downloads relative path reported by ClipperSyncService on connect.
+static DEFAULT_DOWNLOADS_DIR: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+pub fn default_downloads_dir() -> String {
+    DEFAULT_DOWNLOADS_DIR
+        .lock()
+        .unwrap()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Download/Clipper".to_string())
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn resolve_display_dir(configured: &str) -> String {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return default_downloads_dir();
+    }
+    if trimmed.starts_with("content://") {
+        if let Some((_, after_tree)) = trimmed.split_once("/tree/") {
+            let before_query = after_tree.split('?').next().unwrap_or("");
+            let decoded = percent_decode(before_query);
+            let after_colon = decoded
+                .split_once(':')
+                .map(|(_, rest)| rest)
+                .unwrap_or(&decoded)
+                .trim_matches('/');
+            if !after_colon.is_empty() {
+                return after_colon.to_string();
+            }
+        }
+        return "Internal Storage".to_string();
+    }
+    let s = trimmed.trim_matches('/');
+    let lower = s.to_ascii_lowercase();
+    let stripped = if lower.starts_with("downloads/") {
+        &s["downloads/".len()..]
+    } else if lower.starts_with("download/") {
+        &s["download/".len()..]
+    } else {
+        s
+    };
+    let cleaned = stripped.trim_start_matches('/');
+    if cleaned.is_empty() {
+        return default_downloads_dir();
+    }
+    let default_dir = default_downloads_dir();
+    let root = default_dir
+        .split('/')
+        .next()
+        .filter(|r| !r.is_empty())
+        .unwrap_or("Download");
+    format!("{}/{}", root, cleaned)
+}
+
+pub fn send_transfer_progress(p: &crate::transfer::TransferProgress) -> bool {
+    send(Message::TransferProgress {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        device: p.device.clone(),
+        direction: p.direction.clone(),
+        bytes: p.bytes,
+        total: p.total,
+        status: p.status.clone(),
+    })
 }
 
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
@@ -117,12 +235,33 @@ static FOLDER_PICKER: Mutex<Option<tokio::sync::oneshot::Sender<Option<String>>>
 /// Whether Android biometric authentication is available as reported by ClipperSyncService.
 static BIOMETRIC_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the Accessibility Service is enabled as reported by ClipperSyncService.
+static ACCESSIBILITY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the app was sideloaded (not installed from Play Store) on Android 13+.
+static ACCESSIBILITY_SIDELOADED: AtomicBool = AtomicBool::new(false);
+
 /// Pending oneshot waiting for Android BiometricPrompt completion.
 static BIOMETRIC_AUTH: Mutex<Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>> =
     Mutex::new(None);
 
 pub fn is_biometric_available() -> bool {
     BIOMETRIC_AVAILABLE.load(Ordering::SeqCst)
+}
+
+pub fn accessibility_status() -> (bool, bool) {
+    (
+        ACCESSIBILITY_ENABLED.load(Ordering::SeqCst),
+        ACCESSIBILITY_SIDELOADED.load(Ordering::SeqCst),
+    )
+}
+
+pub fn open_accessibility_settings() -> bool {
+    send(Message::OpenAccessibility)
+}
+
+pub fn open_app_info() -> bool {
+    send(Message::OpenAppInfo)
 }
 
 pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), String> {
@@ -407,6 +546,17 @@ async fn handle_incoming(
             crate::transfer::respond_offer(&id, accept);
             return;
         }
+        Ok(Message::DefaultFolder { path }) => {
+            let trimmed = path.trim().trim_matches('/').to_string();
+            debug!("Android reported default downloads dir: {}", trimmed);
+            *DEFAULT_DOWNLOADS_DIR.lock().unwrap() = (!trimmed.is_empty()).then_some(trimmed);
+            return;
+        }
+        Ok(Message::CancelTransfer { id }) => {
+            info!("Android requested cancel for transfer {}", id);
+            crate::transfer::cancel_transfer(&id);
+            return;
+        }
         Ok(Message::FolderPicked { uri }) => {
             if let Some(tx) = FOLDER_PICKER.lock().unwrap().take() {
                 let _ = tx.send(uri);
@@ -415,6 +565,22 @@ async fn handle_incoming(
         }
         Ok(Message::Biometric { available }) => {
             BIOMETRIC_AVAILABLE.store(available, Ordering::SeqCst);
+            return;
+        }
+        Ok(Message::Accessibility {
+            enabled,
+            sideloaded,
+        }) => {
+            ACCESSIBILITY_ENABLED.store(enabled, Ordering::SeqCst);
+            ACCESSIBILITY_SIDELOADED.store(sideloaded, Ordering::SeqCst);
+            crate::sync_core::emit(
+                "accessibility-status",
+                serde_json::json!({
+                    "applicable": true,
+                    "enabled": enabled,
+                    "sideloaded": sideloaded,
+                }),
+            );
             return;
         }
         Ok(Message::BiometricResult { ok, error }) => {
@@ -504,5 +670,42 @@ async fn handle_incoming(
     };
     if clipboard_tx.send(change).await.is_err() {
         error!("Android bridge: clipboard channel closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_display_dir_handles_defaults_prefixes_and_saf_uris() {
+        assert_eq!(resolve_display_dir(""), "Download/Clipper");
+        assert_eq!(resolve_display_dir("   "), "Download/Clipper");
+        assert_eq!(resolve_display_dir("Work"), "Download/Work");
+        assert_eq!(resolve_display_dir("/Work/"), "Download/Work");
+        assert_eq!(resolve_display_dir("Download/Work"), "Download/Work");
+        assert_eq!(resolve_display_dir("downloads/Photos"), "Download/Photos");
+        assert_eq!(
+            resolve_display_dir(
+                "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FClipper"
+            ),
+            "Download/Clipper"
+        );
+        assert_eq!(
+            resolve_display_dir(
+                "content://com.android.externalstorage.documents/tree/primary%3ADownload?extra=1"
+            ),
+            "Download"
+        );
+        assert_eq!(
+            resolve_display_dir(
+                "content://com.android.externalstorage.documents/tree/primary%3A"
+            ),
+            "Internal Storage"
+        );
+        assert_eq!(
+            resolve_display_dir("content://com.android.providers.downloads.documents/other"),
+            "Internal Storage"
+        );
     }
 }

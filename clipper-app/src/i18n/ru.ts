@@ -165,11 +165,15 @@ export const ru: Record<TranslationKey, string> = {
   'settings.acceptFilesHintDesktop': 'Перетащите файлы в окно приложения, чтобы отправить',
   'settings.receivedFilesDir': 'Папка загрузки',
   'settings.chooseFolder': 'Выбрать',
-  'settings.defaultFolderDesktop': 'Рабочий стол',
-  'settings.defaultFolderMobile': 'Downloads/Clipper',
+  'settings.defaultFolderDesktop': 'Загрузки',
+  'settings.defaultFolderMobile': 'Download/Clipper',
   'settings.ignoredApps': 'Не синхронизировать данные',
   'settings.ignoredAppsHint': 'Данные от указанных приложений не синхронизируются. Bundle ID, по одному на строку.',
   'settings.system': 'Система',
+  'settings.accessibility': 'Спецвозможности',
+  'settings.accessibilityEnabled': 'Включены — отслеживание копирования активно',
+  'settings.accessibilityDisabled': 'Выключены — включите для отправки буфера',
+  'settings.accessibilityConfigure': 'Открыть',
   'settings.language': 'Язык',
   'settings.languageHint': 'Язык интерфейса',
   'settings.language.system': 'Система',
@@ -271,6 +275,14 @@ export const ru: Record<TranslationKey, string> = {
   'drop.sentPartial': 'Отправлено {sent} из {total} {unit}',
   'fileOffer.prompt': '{device} хочет отправить {name} ({mb} МБ). Принять?',
 
+  // File transfers
+  'transfer.sendingTo': 'Отправка на {device}',
+  'transfer.receivingFrom': 'Получение от {device}',
+  'transfer.waiting': 'Ожидание…',
+  'transfer.done': 'Готово',
+  'transfer.failed': 'Ошибка',
+  'transfer.cancel': 'Отменить передачу',
+
   // Share & Pending clipboard
   'share.unlockToShare': 'Разблокируйте приложение, чтобы отправить на устройства',
   'share.sharing': 'Отправка на устройства...',
@@ -280,6 +292,14 @@ export const ru: Record<TranslationKey, string> = {
   'share.sentResult': 'Отправлено на {count} {unit}',
   'share.savedResult': 'Сохранено в историю ({count} {unit})',
   'clipboard.syncedFrom': 'Буфер обмена получен от {device}',
+
+  // Android Accessibility banner
+  'a11y.bannerTitle': 'Включите спецвозможности',
+  'a11y.bannerDesc': 'Нужно для автоматической отправки скопированного текста на другие устройства.',
+  'a11y.bannerRestrictedHint':
+    'Если Android блокирует тумблер: откройте «О приложении» → ⋮ → «Разрешить настройки с ограниченным доступом», затем вернитесь сюда и откройте спецвозможности.',
+  'a11y.openSettings': 'Открыть спецвозможности',
+  'a11y.openAppInfo': 'О приложении',
 
   // Toasts
   'toast.updateSettingsFailed': 'Не удалось обновить настройки: {error}',

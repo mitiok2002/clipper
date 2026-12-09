@@ -19,9 +19,11 @@ import android.net.LocalSocketAddress
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.widget.Toast
@@ -57,12 +59,18 @@ class ClipperSyncService : Service() {
         private const val CHANNEL_ID = "clipper_sync"
         private const val NOTIFICATION_ID = 1001
         private const val OFFER_NOTIFICATION_ID = 1002
+        private const val TRANSFER_NOTIFICATION_ID = 1003
         private const val SOCKET_NAME = "clipper.sock"
         const val ACTION_STOP = "io.github.mitiok2002.clipper.STOP_SYNC"
         private const val ACTION_OFFER_REPLY = "io.github.mitiok2002.clipper.OFFER_REPLY"
+        private const val ACTION_CANCEL_TRANSFER = "io.github.mitiok2002.clipper.CANCEL_TRANSFER"
         private const val EXTRA_OFFER_ID = "offer_id"
         private const val EXTRA_ACCEPT = "accept"
+        private const val EXTRA_TRANSFER_ID = "transfer_id"
+        private const val EXTRA_TRANSFER_TAG = "transfer_tag"
         private const val FILES_CHANNEL_ID = "clipper_files"
+        private const val TRANSFER_CHANNEL_ID = "clipper_transfer"
+        private const val TRANSFER_NOTIFY_MIN_BYTES = 1L * 1024 * 1024
         private const val PREFS = "clipper"
         private const val PREF_ENABLED = "background_sync"
 
@@ -150,6 +158,16 @@ class ClipperSyncService : Service() {
             instance?.sendJson(json)
         }
 
+        fun reportAccessibilityStatus() {
+            val svc = instance ?: return
+            svc.sendJson(
+                JSONObject()
+                    .put("t", "accessibility")
+                    .put("enabled", AccessibilityPrompt.isEnabled(svc))
+                    .put("sideloaded", AccessibilityPrompt.isSideloaded(svc)),
+            )
+        }
+
         fun fileProviderAuthority(context: Context) = "${context.packageName}.fileprovider"
     }
 
@@ -172,6 +190,8 @@ class ClipperSyncService : Service() {
     /** Addresses of the current default network; the core is told when they change. */
     @Volatile private var networkKey: String? = null
     private val notifyNetworkChange = Runnable { sendJson(JSONObject().put("t", "network")) }
+    private val transferNotifyLock = Any()
+    private val lastTransferNotify = HashMap<String, Pair<Long, String>>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -258,6 +278,19 @@ class ClipperSyncService : Service() {
                 getSystemService(NotificationManager::class.java).cancel(id, OFFER_NOTIFICATION_ID)
             }
         }
+        if (intent?.action == ACTION_CANCEL_TRANSFER) {
+            val id = intent.getStringExtra(EXTRA_TRANSFER_ID)
+            val tag = intent.getStringExtra(EXTRA_TRANSFER_TAG)
+            if (!id.isNullOrEmpty()) {
+                sendJson(JSONObject().put("t", "canceltransfer").put("id", id))
+                if (!tag.isNullOrEmpty()) {
+                    synchronized(transferNotifyLock) {
+                        lastTransferNotify.remove(tag)
+                    }
+                    getSystemService(NotificationManager::class.java).cancel(tag, TRANSFER_NOTIFICATION_ID)
+                }
+            }
+        }
         // The service starts the Rust core itself, so a restart by Android is useful.
         return START_STICKY
     }
@@ -296,6 +329,12 @@ class ClipperSyncService : Service() {
                     JSONObject()
                         .put("t", "biometric")
                         .put("available", BiometricAuthActivity.isAvailable(this)),
+                )
+                reportAccessibilityStatus()
+                sendJson(
+                    JSONObject()
+                        .put("t", "defaultfolder")
+                        .put("path", defaultDownloadsRelativePath()),
                 )
                 val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                 while (running) {
@@ -338,6 +377,15 @@ class ClipperSyncService : Service() {
                 msg.optLong("size"),
                 msg.optString("from"),
             )
+            "progress" -> handleTransferProgress(
+                id = msg.optString("id"),
+                name = msg.optString("name"),
+                device = msg.optString("device"),
+                direction = msg.optString("direction"),
+                bytes = msg.optLong("bytes"),
+                total = msg.optLong("total"),
+                status = msg.optString("status"),
+            )
             "pickfolder" -> mainHandler.post {
                 if (!FolderPickerActivity.start(this)) onFolderPicked(null)
             }
@@ -350,6 +398,8 @@ class ClipperSyncService : Service() {
                     }
                 }
             }
+            "openaccessibility" -> mainHandler.post { AccessibilityPrompt.openAccessibilitySettings(this) }
+            "openappinfo" -> mainHandler.post { AccessibilityPrompt.openAppInfo(this) }
             "savefile" -> {
                 val staged = File(msg.optString("path"))
                 val name = msg.optString("name").ifBlank { "file" }
@@ -481,7 +531,11 @@ class ClipperSyncService : Service() {
             }
             return
         }
-        val sub = folder.trim().trim('/').ifBlank { "Clipper" }
+        val relRoot = Environment.DIRECTORY_DOWNLOADS.ifBlank { "Download" }.trim('/')
+        val stripped = folder.trim().trim('/')
+            .replace(Regex("^downloads?/", RegexOption.IGNORE_CASE), "")
+            .trimStart('/')
+        val sub = stripped.ifBlank { "Clipper" }
             .replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
         try {
             if (!staged.exists()) return
@@ -492,7 +546,7 @@ class ClipperSyncService : Service() {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$sub/")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$relRoot/$sub/")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val resolver = contentResolver
@@ -502,9 +556,21 @@ class ClipperSyncService : Service() {
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            Log.i(TAG, "Saved $name to Download/$sub")
+            val actualRelPath = resolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: "$relRoot/$sub"
+            Log.i(TAG, "Saved $name to $actualRelPath")
             mainHandler.post {
-                Toast.makeText(this, getString(R.string.file_saved, name, "Download/$sub"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.file_saved, name, actualRelPath), Toast.LENGTH_SHORT).show()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Could not save $name", e)
@@ -551,6 +617,84 @@ class ClipperSyncService : Service() {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    private fun defaultDownloadsRelativePath(): String {
+        val root = Environment.DIRECTORY_DOWNLOADS.ifBlank { "Download" }.trim('/')
+        return "$root/Clipper"
+    }
+
+    private fun handleTransferProgress(
+        id: String,
+        name: String,
+        device: String,
+        direction: String,
+        bytes: Long,
+        total: Long,
+        status: String,
+    ) {
+        if (id.isEmpty()) return
+        val tag = "$id:$device"
+        val nm = getSystemService(NotificationManager::class.java)
+        if (status != "active" && status != "waiting") {
+            synchronized(transferNotifyLock) {
+                lastTransferNotify.remove(tag)
+            }
+            nm.cancel(tag, TRANSFER_NOTIFICATION_ID)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        synchronized(transferNotifyLock) {
+            val prev = lastTransferNotify[tag]
+            if (status == "active" && total in 1 until TRANSFER_NOTIFY_MIN_BYTES && prev == null) {
+                return
+            }
+            if (prev != null && prev.second == status && now - prev.first < 500L) {
+                return
+            }
+            lastTransferNotify[tag] = now to status
+        }
+
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val cancelIntent = PendingIntent.getService(
+            this,
+            tag.hashCode(),
+            Intent(this, ClipperSyncService::class.java)
+                .setAction(ACTION_CANCEL_TRANSFER)
+                .putExtra(EXTRA_TRANSFER_ID, id)
+                .putExtra(EXTRA_TRANSFER_TAG, tag),
+            flags,
+        )
+        val title = if (direction == "send") {
+            getString(R.string.transfer_sending, name)
+        } else {
+            getString(R.string.transfer_receiving, name)
+        }
+        val pct = if (total > 0) ((bytes * 100L) / total).toInt().coerceIn(0, 100) else 0
+        val text = if (status == "waiting") {
+            getString(R.string.transfer_waiting, device)
+        } else {
+            val doneText = android.text.format.Formatter.formatShortFileSize(this, bytes)
+            val totalText = android.text.format.Formatter.formatShortFileSize(this, total)
+            getString(R.string.transfer_progress, pct, doneText, totalText, device)
+        }
+        val notification = NotificationCompat.Builder(this, TRANSFER_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, pct, status == "waiting" || total <= 0)
+            .setContentIntent(openApp)
+            .addAction(0, getString(R.string.transfer_cancel), cancelIntent)
+            .build()
+        try {
+            nm.notify(tag, TRANSFER_NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cannot show transfer progress: notifications are off", e)
+        }
+    }
+
     /** Asks whether to accept a large incoming file (Accept / Decline). */
     private fun showOffer(id: String, name: String, size: Long, from: String) {
         if (id.isEmpty()) return
@@ -581,14 +725,23 @@ class ClipperSyncService : Service() {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
             NotificationChannel(FILES_CHANNEL_ID, getString(R.string.files_channel), NotificationManager.IMPORTANCE_HIGH),
         )
+        val transferChannel = NotificationChannel(
+            TRANSFER_CHANNEL_ID,
+            getString(R.string.transfer_channel),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(transferChannel)
         val channel = NotificationChannel(CHANNEL_ID, "Clipboard sync", NotificationManager.IMPORTANCE_LOW).apply {
             description = "Keeps clipboard sync running in the background"
             setShowBadge(false)
         }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        nm.createNotificationChannel(channel)
     }
 
     private fun buildNotification(): Notification {

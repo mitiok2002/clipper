@@ -163,11 +163,15 @@ export const en = {
   'settings.acceptFilesHintDesktop': 'Save files that paired devices send. Drop files on this window to send them',
   'settings.receivedFilesDir': 'Downloads folder',
   'settings.chooseFolder': 'Choose',
-  'settings.defaultFolderDesktop': 'Desktop',
-  'settings.defaultFolderMobile': 'Downloads/Clipper',
+  'settings.defaultFolderDesktop': 'Downloads',
+  'settings.defaultFolderMobile': 'Download/Clipper',
   'settings.ignoredApps': 'Ignored apps',
   'settings.ignoredAppsHint': 'Bundle IDs, one per line. Copies from these apps are never synced',
   'settings.system': 'System',
+  'settings.accessibility': 'Accessibility Service',
+  'settings.accessibilityEnabled': 'Enabled — background copy detection active',
+  'settings.accessibilityDisabled': 'Disabled — tap to enable copy detection',
+  'settings.accessibilityConfigure': 'Open',
   'settings.language': 'Language',
   'settings.languageHint': 'Interface language',
   'settings.language.system': 'System',
@@ -268,6 +272,14 @@ export const en = {
   'drop.sentPartial': 'Sent {sent} of {total} {unit}',
   'fileOffer.prompt': '{device} wants to send {name} ({mb} MB). Accept?',
 
+  // File transfers
+  'transfer.sendingTo': 'Sending to {device}',
+  'transfer.receivingFrom': 'Receiving from {device}',
+  'transfer.waiting': 'Waiting…',
+  'transfer.done': 'Done',
+  'transfer.failed': 'Failed',
+  'transfer.cancel': 'Cancel transfer',
+
   // Share & Pending clipboard
   'share.unlockToShare': 'Unlock to share with your devices',
   'share.sharing': 'Sharing with your devices...',
@@ -277,6 +289,14 @@ export const en = {
   'share.sentResult': 'Sent to {count} {unit}',
   'share.savedResult': 'Saved to history ({count} {unit})',
   'clipboard.syncedFrom': 'Clipboard synced from {device}',
+
+  // Android Accessibility banner
+  'a11y.bannerTitle': 'Enable Accessibility Service',
+  'a11y.bannerDesc': 'Required to automatically sync copied text from other apps.',
+  'a11y.bannerRestrictedHint':
+    'On Android 13+, if the switch is blocked: tap App Info → ⋮ → Allow restricted settings, then return here and open Accessibility.',
+  'a11y.openSettings': 'Open Accessibility',
+  'a11y.openAppInfo': 'App Info',
 
   // Toasts
   'toast.updateSettingsFailed': 'Failed to update settings: {error}',
