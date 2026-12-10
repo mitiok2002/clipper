@@ -493,6 +493,45 @@ pub async fn copy_history_entry(
         .map_err(ClipperError::Clipboard)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryImagePreview {
+    pub data_url: String,
+    pub is_full_res: bool,
+}
+
+/// Returns an image preview data URL for a history entry (full resolution from
+/// memory cache if still available, otherwise falling back to its stored thumbnail).
+#[tauri::command]
+pub async fn get_history_image(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<HistoryImagePreview>> {
+    let entry = {
+        let history = state.clipboard_history.read().await;
+        history.iter().find(|e| e.id == id).cloned()
+    };
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    if entry.content_type.is_none() {
+        return Ok(None);
+    }
+    if let Some(crate::clipboard::ClipContent::Image(img)) =
+        state.cached_image(&entry.content_hash).await
+    {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
+        return Ok(Some(HistoryImagePreview {
+            data_url: format!("data:{};base64,{b64}", img.mime),
+            is_full_res: true,
+        }));
+    }
+    Ok(entry.thumbnail.map(|data_url| HistoryImagePreview {
+        data_url,
+        is_full_res: false,
+    }))
+}
+
 #[tauri::command]
 pub async fn clear_clipboard_history(state: State<'_, AppState>) -> Result<()> {
     {

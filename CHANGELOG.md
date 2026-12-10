@@ -2,6 +2,14 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.9.1]
+
+### Added
+
+- **Image Thumbnails in History:** Clipboard history now displays compact `56×56` JPEG thumbnails (~3–8 KB, stored in the encrypted vault) instead of a generic icon, with automatic privacy blur/mask support when **Hidden** mode is active.
+- **Click-to-Preview Lightbox:** Clicking any image thumbnail opens a clean preview modal (loading full resolution from memory when cached, with a **Copy** button, `Esc`/backdrop dismiss, and auto-close on lock or privacy hide).
+- **Larger In-Memory Image Cache:** Increased cached full-resolution history images from 5 to 10 for re-copying and full-resolution previews.
+
 ## [0.9.0]
 
 First public release of **Clipper**, a fork of [DecentPaste](https://github.com/decentpaste/decentpaste) v0.8.1 built with Tauri v2 and libp2p.

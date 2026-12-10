@@ -80,6 +80,11 @@ export const en = {
   'dashboard.shortcutHint': 'to open from anywhere',
   'clipboard.local': 'Local',
   'clipboard.copyTooltip': 'Copy to clipboard',
+  'clipboard.previewImage': 'Preview image',
+  'clipboard.imagePreviewTitle': 'Image preview',
+  'clipboard.copyImage': 'Copy image',
+  'clipboard.previewOnlyNote': 'Thumbnail preview only — full image is no longer in memory',
+  'clipboard.closePreview': 'Close',
 
   // Clear history modal
   'clearHistory.title': 'Clear History?',

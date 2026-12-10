@@ -79,6 +79,10 @@ const KEY_DISPLAY_LABELS: Record<string, string> = {
   space: 'Space',
 };
 
+function isSafeImageDataUrl(url?: string): url is string {
+  return typeof url === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+}
+
 class App {
   private root: HTMLElement;
   private pairingInProgress: boolean = false; // Guard against duplicate pairing operations
@@ -88,6 +92,7 @@ class App {
   private autoLockInFlight = false;
   private pairingTimeout: ReturnType<typeof setTimeout> | null = null; // Pairing timeout
   private shortcutRecordingCleanup: (() => void) | null = null;
+  private lightboxCleanup: (() => void) | null = null;
   private resolvedReceivedFilesDir = '';
   private resolvedForRaw: string | null = null;
 
@@ -336,6 +341,20 @@ class App {
           store.set('settings', settings);
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+        }
+        return;
+      }
+
+      // Image thumbnail preview
+      const previewEl = target.closest('[data-preview-image]');
+      if (previewEl) {
+        if (store.get('settings').hide_clipboard_content) {
+          return;
+        }
+        const id = previewEl.getAttribute('data-preview-image');
+        const item = store.get('clipboardHistory').find((h) => h.id === id);
+        if (item) {
+          void this.openImagePreviewModal(item);
         }
         return;
       }
@@ -1795,6 +1814,9 @@ class App {
    */
   private updateClipboardContentVisibility(): void {
     const hideContent = store.get('settings').hide_clipboard_content;
+    if (hideContent) {
+      this.lightboxCleanup?.();
+    }
     const history = store.get('clipboardHistory');
     const container = $('#clipboard-history-list');
 
@@ -1802,12 +1824,34 @@ class App {
 
     const items = container.querySelectorAll('.clipboard-item');
     items.forEach((item, index) => {
+      const entry = history[index];
+      if (!entry) return;
+
+      const isImage = !!entry.content_type;
+      const hasThumb = isImage && isSafeImageDataUrl(entry.thumbnail);
       const contentEl = item.querySelector('p.text-sm');
-      if (contentEl && history[index]) {
-        const content = history[index].content;
-        contentEl.textContent = hideContent ? '••••••••••••••••' : truncate(content, 120);
+      if (contentEl) {
+        if (hideContent) {
+          contentEl.textContent = '••••••••••••••••';
+        } else if (hasThumb) {
+          contentEl.textContent = entry.content;
+        } else if (isImage) {
+          contentEl.textContent = `🖼 ${entry.content}`;
+        } else {
+          contentEl.textContent = truncate(entry.content, 120);
+        }
         contentEl.classList.toggle('select-none', hideContent);
         contentEl.classList.toggle('font-mono', hideContent);
+      }
+
+      const thumbImg = item.querySelector('.clipboard-thumb');
+      if (thumbImg) {
+        thumbImg.classList.toggle('clipboard-thumb-hidden', hideContent);
+      }
+
+      const thumbMask = item.querySelector('.clipboard-thumb-mask');
+      if (thumbMask) {
+        thumbMask.classList.toggle('hidden', !hideContent);
       }
     });
   }
@@ -1953,6 +1997,9 @@ class App {
   private render(): void {
     this.stopShortcutRecording(false);
     const state = store.getState();
+    if (state.vaultStatus !== 'Unlocked' || state.currentView !== 'dashboard') {
+      this.lightboxCleanup?.();
+    }
 
     // Schedule post-render setup after DOM updates
     queueMicrotask(() => this.postRender());
@@ -3254,19 +3301,178 @@ class App {
     `;
   }
 
+  private async openImagePreviewModal(item: ClipboardEntry): Promise<void> {
+    this.lightboxCleanup?.();
+    document.getElementById('image-preview-lightbox')?.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'image-preview-lightbox';
+    overlay.className = 'lightbox-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', t('clipboard.imagePreviewTitle'));
+
+    const initialSrc = isSafeImageDataUrl(item.thumbnail) ? item.thumbnail : '';
+    const deviceBadgeClass = item.is_local ? 'bg-teal-500/10 text-teal-400' : 'bg-orange-500/10 text-orange-400';
+    const deviceIcon = item.is_local ? icon('monitor', 10) : icon('download', 10);
+    const deviceLabel = item.is_local ? t('clipboard.local') : escapeHtml(item.origin_device_name);
+
+    overlay.innerHTML = `
+      <div class="lightbox-card">
+        <div class="lightbox-header">
+          <div class="lightbox-header-info">
+            <span class="lightbox-title">${escapeHtml(item.content)}</span>
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${deviceBadgeClass}">
+              ${deviceIcon}
+              ${deviceLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-lightbox-close
+            class="lightbox-close-icon"
+            title="${t('clipboard.closePreview')}"
+            aria-label="${t('clipboard.closePreview')}"
+          >
+            ${icon('x', 18)}
+          </button>
+        </div>
+        <div class="lightbox-stage">
+          <img id="lightbox-image" class="lightbox-img${initialSrc ? '' : ' hidden'}" alt="${escapeHtml(item.content)}" />
+          <p id="lightbox-note" class="lightbox-note hidden"></p>
+        </div>
+        <div class="lightbox-footer">
+          <button type="button" data-lightbox-copy class="btn-primary">
+            ${icon('copy', 16)}
+            <span>${t('clipboard.copyImage')}</span>
+          </button>
+          <button type="button" data-lightbox-close class="btn-secondary">
+            ${t('clipboard.closePreview')}
+          </button>
+        </div>
+      </div>
+    `;
+
+    const imgEl = overlay.querySelector<HTMLImageElement>('#lightbox-image');
+    if (imgEl && initialSrc) {
+      imgEl.src = initialSrc;
+    }
+    const noteEl = overlay.querySelector<HTMLElement>('#lightbox-note');
+    const copyBtn = overlay.querySelector<HTMLButtonElement>('[data-lightbox-copy]');
+
+    let closed = false;
+    let copyResetTimer: number | null = null;
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (copyResetTimer !== null) {
+        window.clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
+      document.removeEventListener('keydown', onKeyDown);
+      overlay.remove();
+      if (this.lightboxCleanup === close) {
+        this.lightboxCleanup = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    };
+
+    this.lightboxCleanup = close;
+    document.addEventListener('keydown', onKeyDown);
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) {
+        close();
+      }
+    });
+
+    overlay.querySelectorAll('[data-lightbox-close]').forEach((btn) => {
+      btn.addEventListener('click', close);
+    });
+
+    copyBtn?.addEventListener('click', async () => {
+      if (copyBtn.disabled) return;
+      try {
+        await commands.copyHistoryEntry(item.id);
+      } catch (error) {
+        store.addToast(getErrorMessage(error), 'error');
+        return;
+      }
+
+      copyBtn.innerHTML = `${icon('check', 16)}<span>${t('clipboard.copyImage')}</span>`;
+      copyBtn.classList.add('copied');
+
+      if (copyResetTimer !== null) {
+        window.clearTimeout(copyResetTimer);
+      }
+      copyResetTimer = window.setTimeout(() => {
+        if (!closed) {
+          copyBtn.innerHTML = `${icon('copy', 16)}<span>${t('clipboard.copyImage')}</span>`;
+          copyBtn.classList.remove('copied');
+        }
+      }, 800);
+    });
+
+    document.body.appendChild(overlay);
+
+    try {
+      const res = await commands.getHistoryImage(item.id);
+      if (closed) return;
+
+      if (res && isSafeImageDataUrl(res.data_url) && imgEl) {
+        imgEl.src = res.data_url;
+        imgEl.classList.remove('hidden');
+      }
+
+      if (!res || !res.is_full_res) {
+        if (noteEl) {
+          noteEl.textContent = t('clipboard.previewOnlyNote');
+          noteEl.classList.remove('hidden');
+        }
+        if (copyBtn) {
+          copyBtn.disabled = true;
+        }
+      }
+    } catch (error) {
+      if (closed) return;
+      if (noteEl) {
+        noteEl.textContent = t('clipboard.previewOnlyNote');
+        noteEl.classList.remove('hidden');
+      }
+      if (copyBtn) {
+        copyBtn.disabled = true;
+      }
+      console.error('Failed to load history image preview:', error);
+    }
+  }
+
   private renderClipboardItem(item: ClipboardEntry, hideContent = false): string {
     const isLocal = item.is_local;
     // Escape HTML to prevent XSS attacks from malicious clipboard content
     const isImage = !!item.content_type;
+    const hasThumb = isImage && isSafeImageDataUrl(item.thumbnail);
     const safeContent = hideContent
       ? '••••••••••••••••'
-      : isImage
-        ? `🖼 ${escapeHtml(item.content)}`
-        : escapeHtml(truncate(item.content, 120));
+      : hasThumb
+        ? escapeHtml(item.content)
+        : isImage
+          ? `🖼 ${escapeHtml(item.content)}`
+          : escapeHtml(truncate(item.content, 120));
     const itemClass = isLocal ? 'clipboard-item-local' : 'clipboard-item-remote';
+    const thumbHtml = hasThumb
+      ? `<button type="button" data-preview-image="${item.id}" class="clipboard-thumb-btn" title="${t('clipboard.previewImage')}" aria-label="${t('clipboard.previewImage')}"><img src="${item.thumbnail}" alt="" class="clipboard-thumb ${hideContent ? 'clipboard-thumb-hidden' : ''}" /><span class="clipboard-thumb-mask ${hideContent ? '' : 'hidden'}">${icon('eyeOff', 16)}</span></button>`
+      : '';
     return `
       <div class="card p-3 group cursor-pointer clipboard-item ${itemClass}" data-id="${item.id}">
         <div class="flex items-start justify-between gap-3">
+          ${thumbHtml}
           <div class="flex-1 min-w-0">
             <p class="text-sm text-white/90 break-words line-clamp-2 leading-relaxed ${hideContent ? 'select-none font-mono' : ''}">${safeContent}</p>
             <div class="flex items-center gap-2 mt-2">

@@ -8,6 +8,7 @@ import type {
   ClipboardEntry,
   DeviceInfo,
   DiscoveredPeer,
+  HistoryImagePreview,
   NetworkStatus,
   PairedPeer,
   PairingSession,
@@ -139,6 +140,11 @@ export async function setClipboard(content: string): Promise<void> {
 /** Copies a history entry (text or a recent image) back to the clipboard. */
 export async function copyHistoryEntry(id: string): Promise<void> {
   return invoke('copy_history_entry', { id });
+}
+
+/** Fetches an image preview data URL (full resolution if cached, or stored thumbnail). */
+export async function getHistoryImage(id: string): Promise<HistoryImagePreview | null> {
+  return invoke('get_history_image', { id });
 }
 
 /** Sends files from disk (dropped on the window) to paired devices; returns how many were sent. */

@@ -4,9 +4,10 @@
 
 use std::io::Cursor;
 
+use base64::Engine as _;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat};
+use image::{DynamicImage, ImageFormat, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use super::content::{ImageData, MIME_JPEG, MIME_PNG};
@@ -51,6 +52,8 @@ impl ImageCompression {
 
 /// Decoding needs width × height × 4 bytes; skip anything bigger than ~200 MB of pixels.
 const MAX_PIXELS: u64 = 50_000_000;
+const THUMB_MAX_SIDE: u32 = 160;
+const THUMB_JPEG_QUALITY: u8 = 72;
 
 /// Returns a smaller version of the image, or None to send the original
 /// (compression off, image already small, or nothing gained).
@@ -97,6 +100,48 @@ pub fn compress(img: &ImageData, level: ImageCompression) -> Option<ImageData> {
 
 fn has_transparency(img: &DynamicImage) -> bool {
     img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] != 255)
+}
+
+/// Generates a small JPEG data URL thumbnail for history previews.
+pub fn make_thumbnail(img: &ImageData) -> Option<String> {
+    if img.bytes.is_empty()
+        || img.width == 0
+        || img.height == 0
+        || u64::from(img.width) * u64::from(img.height) > MAX_PIXELS
+    {
+        return None;
+    }
+
+    let decoded = image::load_from_memory(&img.bytes).ok()?;
+    let scaled = if decoded.width().max(decoded.height()) > THUMB_MAX_SIDE {
+        decoded.resize(THUMB_MAX_SIDE, THUMB_MAX_SIDE, FilterType::Triangle)
+    } else {
+        decoded
+    };
+
+    let rgb = if scaled.color().has_alpha() {
+        let rgba = scaled.to_rgba8();
+        let mut rgb = RgbImage::new(rgba.width(), rgba.height());
+        for (dst, src) in rgb.pixels_mut().zip(rgba.pixels()) {
+            let alpha = u16::from(src.0[3]);
+            let inv_alpha = 255 - alpha;
+            dst.0 = [
+                ((u16::from(src.0[0]) * alpha + 255 * inv_alpha) / 255) as u8,
+                ((u16::from(src.0[1]) * alpha + 255 * inv_alpha) / 255) as u8,
+                ((u16::from(src.0[2]) * alpha + 255 * inv_alpha) / 255) as u8,
+            ];
+        }
+        rgb
+    } else {
+        scaled.to_rgb8()
+    };
+
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, THUMB_JPEG_QUALITY)
+        .encode_image(&rgb)
+        .ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&out);
+    Some(format!("data:image/jpeg;base64,{b64}"))
 }
 
 #[cfg(test)]
@@ -149,5 +194,35 @@ mod tests {
     fn setting_parses_from_json() {
         let level: ImageCompression = serde_json::from_str("\"strong\"").unwrap();
         assert_eq!(level, ImageCompression::Strong);
+    }
+
+    #[test]
+    fn thumbnail_produces_small_jpeg_data_url() {
+        let original = png(1920, 1080, 255);
+        let data_url = make_thumbnail(&original).unwrap();
+        let b64 = data_url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        assert!(b64.len() < 25_000, "base64 len was {}", b64.len());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (160, 90));
+    }
+
+    #[test]
+    fn thumbnail_flattens_transparency_onto_white() {
+        let original = png(64, 64, 0);
+        let data_url = make_thumbnail(&original).unwrap();
+        let b64 = data_url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let pixel = decoded.get_pixel(0, 0);
+        assert!(
+            pixel.0[0] >= 250 && pixel.0[1] >= 250 && pixel.0[2] >= 250,
+            "expected near-white pixel, got {:?}",
+            pixel.0
+        );
     }
 }

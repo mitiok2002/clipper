@@ -33,6 +33,13 @@ export interface ClipboardEntry {
   is_local: boolean;
   /** MIME type for images; `content` then holds a short description */
   content_type?: string;
+  /** Base64 data URL for a small thumbnail preview of an image entry */
+  thumbnail?: string;
+}
+
+export interface HistoryImagePreview {
+  data_url: string;
+  is_full_res: boolean;
 }
 
 // Pairing types

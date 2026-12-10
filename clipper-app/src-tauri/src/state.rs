@@ -104,7 +104,7 @@ pub struct AppState {
 }
 
 /// How many recent images stay in memory for re-copying from history.
-const IMAGE_CACHE_SIZE: usize = 5;
+const IMAGE_CACHE_SIZE: usize = 10;
 
 impl AppState {
     pub async fn remember_image(&self, content: &crate::clipboard::ClipContent) {
@@ -153,7 +153,7 @@ impl AppState {
         }
     }
 
-    pub async fn add_clipboard_entry(&self, entry: ClipboardEntry) {
+    pub async fn add_clipboard_entry(&self, mut entry: ClipboardEntry) {
         let modified = {
             let mut history = self.clipboard_history.write().await;
 
@@ -163,7 +163,10 @@ impl AppState {
                 .position(|e| e.content_hash == entry.content_hash)
             {
                 // Remove existing entry - it will be reinserted at the correct position
-                history.remove(idx);
+                let existing = history.remove(idx);
+                if entry.thumbnail.is_none() {
+                    entry.thumbnail = existing.thumbnail;
+                }
                 debug!(
                     "Updated existing clipboard entry (will reinsert): {}",
                     &entry.content_hash[..8]

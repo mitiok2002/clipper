@@ -82,6 +82,11 @@ export const ru: Record<TranslationKey, string> = {
   'dashboard.shortcutHint': 'открыть из любого места',
   'clipboard.local': 'Локально',
   'clipboard.copyTooltip': 'Копировать',
+  'clipboard.previewImage': 'Открыть превью',
+  'clipboard.imagePreviewTitle': 'Просмотр изображения',
+  'clipboard.copyImage': 'Копировать',
+  'clipboard.previewOnlyNote': 'Только миниатюра — оригинал уже очищен из памяти',
+  'clipboard.closePreview': 'Закрыть',
 
   // Clear history modal
   'clearHistory.title': 'Очистить?',
