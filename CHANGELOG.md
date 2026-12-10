@@ -8,8 +8,8 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 
 ### Highlights & Additions over DecentPaste v0.8.1
 
-- **macOS Menu Bar & Global Shortcut:** Runs cleanly in the macOS Menu Bar (without a Dock icon) with quick actions (`Send File…`, `Open Downloads Folder`, device status, 5-item `Recent` submenu, `Settings…`, `Quit`) and a configurable global shortcut (`⌘⇧D` by default).
-- **Android Screenshots Straight to Mac Clipboard:** Automatically captures and sends new phone screenshots directly to the paired Mac clipboard (`Clipboard`), saved `As file`, or `Clipboard & file`, alongside compressed clipboard image sync (up to 12 MB).
+- **Desktop Menu Bar & System Tray:** Runs cleanly in the macOS Menu Bar (without a Dock icon) and Windows System Tray with quick actions (`Send File…`, `Open Downloads Folder`, device status, 5-item `Recent` submenu, `Settings…`, `Quit`) and a configurable global shortcut (`⌘⇧D` on macOS / `Ctrl+Shift+D` on Windows).
+- **Two-Way Screenshot & Image Sync:** Automatically captures and sends new Android screenshots directly to paired **macOS** and **Windows** devices (`Clipboard` for instant `⌘V` / `Ctrl+V`, `As file`, or `Clipboard & file`), while desktop clipboard screenshots and images (up to 12 MB, with compression) sync back to Android and other paired peers.
 - **Encrypted File Transfers:** Chunked, resumable P2P file transfers with live progress, cancel support, and native OS folder pickers for saving downloads.
 - **24-Hour Offline History Sync:** Buffers up to 20 recent clipboard entries for offline devices and delivers them upon reconnection; entries older than 5 minutes populate History without overwriting the active OS clipboard.
 - **Themes & Localization:** Light, Dark, and System themes with a header switcher, plus full English and Russian (`EN`/`RU`) UI localization.

@@ -26,7 +26,7 @@
 <p align="center"><img src="docs/assets/readme/demo.gif" width="760" alt="Clipper demo"></p>
 
 <p align="center">
-  <img src="docs/assets/readme/panel-sync.png" width="260" alt="Real-time clipboard and screenshot sync between macOS and Android">
+  <img src="docs/assets/readme/panel-sync.png" width="260" alt="Real-time clipboard and screenshot sync across macOS, Windows, and Android">
   <img src="docs/assets/readme/panel-menubar.png" width="260" alt="macOS Menu Bar dropdown and encrypted file transfers with live progress">
   <img src="docs/assets/readme/panel-security.png" width="260" alt="Light and Dark themes with PIN, Touch ID, Biometrics, and E2E encryption">
 </p>
@@ -49,10 +49,10 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 ### Features
 
 - **Real-time text & image sync:** Synchronize copied text and images up to **12 MB** across paired devices with configurable compression presets.
-- **Android screenshots straight to Mac clipboard:** Automatically send new phone screenshots directly to your Mac (`Clipboard` for instant `⌘V`, `As file`, or `Clipboard & file`).
+- **Two-way screenshot & image sync:** New Android screenshots automatically sync to paired **macOS** and **Windows** devices (`Clipboard` for instant `⌘V` / `Ctrl+V`, `As file`, or `Clipboard & file`) — and screenshots copied to the clipboard on macOS or Windows sync right back to Android and other paired devices.
 - **Encrypted chunked file transfers:** Send files between paired devices with live progress tracking, cancel support, and native OS folder pickers for saving downloads.
 - **24-hour offline history buffer:** Buffers up to **20** recent entries for offline peers and delivers them on reconnect (items older than 5 minutes are placed in **History** without overwriting your active OS clipboard).
-- **macOS Menu Bar workflow:** Lives cleanly in the **Menu Bar** without a Dock icon, offering `Send File…`, `Open Downloads Folder`, device status, a 5-item `Recent` submenu, `Settings…`, `Quit`, and a configurable global shortcut (`⌘⇧D` by default).
+- **Desktop tray & global shortcut:** Lives cleanly in the **macOS Menu Bar** (without a Dock icon) and the **Windows System Tray**, offering `Send File…`, `Open Downloads Folder`, device status, a 5-item `Recent` submenu, `Settings…`, `Quit`, and a configurable global shortcut (`⌘⇧D` on macOS / `Ctrl+Shift+D` on Windows).
 - **Windows desktop support:** Full clipboard image sync, native Windows file and folder dialogs, system tray transfer progress tooltip, and **Windows Hello** unlock.
 - **Themes & localization:** Switch between **Light**, **Dark**, and **System** themes and **English** / **Russian** (`EN` / `RU`) UI languages.
 - **Screen lock without vault reset:** Protect the app with a **PIN**, **Touch ID** (macOS), **Biometrics** (Android), or **Windows Hello** (Windows) without resetting your encrypted vault, plus optional password-manager secret skipping.
@@ -77,7 +77,10 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 
 1. Download `Clipper_x.x.x_x64-setup.exe` (or `Clipper_x.x.x_x64_en-US.msi`) and run the installer.
 2. If **Windows SmartScreen** displays an unrecognized app prompt, click **More info → Run anyway**.
-3. Launch **Clipper** and enter a device name. Clipper sits in the system tray with live transfer progress tooltips and optional **Windows Hello** screen lock.
+3. Launch **Clipper** and enter a device name. Clipper lives in the system tray with the quick menu, live transfer progress tooltips, optional **Launch at login** (**Settings → System**), and **Windows Hello** screen lock.
+
+> App data and the encrypted vault on Windows are stored at:
+> `%APPDATA%\io.github.mitiok2002.clipper`
 
 #### 3. Android
 
@@ -115,13 +118,13 @@ Once paired, clipboard text, images, screenshots, and files sync directly over y
 
 **Clipper** is an active fork of **[DecentPaste](https://github.com/decentpaste/decentpaste)** (branched from **v0.8.1**).
 
-Many thanks to the original DecentPaste authors and contributors for designing and building the **Tauri v2**, **libp2p**, and encrypted vault foundation that makes local-first P2P clipboard sharing possible. Building on top of DecentPaste v0.8.1, Clipper extends the experience with a macOS Menu Bar workflow (without a Dock icon), automatic Android screenshot routing, compressed clipboard image sync up to 12 MB, encrypted chunked file transfers with live progress & cancel, Windows desktop support, Light/Dark/System themes, English/Russian localization, screen lock with Touch ID / Biometrics / Windows Hello without vault reset, and a 24-hour offline history buffer.
+Many thanks to the original DecentPaste authors and contributors for designing and building the **Tauri v2**, **libp2p**, and encrypted vault foundation that makes local-first P2P clipboard sharing possible. Building on top of DecentPaste v0.8.1, Clipper extends the experience with a desktop Menu Bar / System Tray workflow, two-way automatic screenshot and compressed clipboard image sync (up to 12 MB), encrypted chunked file transfers with live progress & cancel, Windows desktop clipboard image & native dialog support, Light/Dark/System themes, English/Russian localization, screen lock with Touch ID / Biometrics / Windows Hello without vault reset, and a 24-hour offline history buffer.
 
 > Derived from the [DecentPaste](https://github.com/decentpaste/decentpaste) source code. DecentPaste™ is a trademark of the DecentPaste project. Clipper is an independent fork and is not officially endorsed by DecentPaste.
 
 ### Build, Release & Promo Scripts
 
-Prerequisites: Node.js + Yarn, Rust toolchain, Xcode Command Line Tools (macOS), and Android SDK / NDK (Android).
+Prerequisites: Node.js + Yarn, Rust toolchain, Xcode Command Line Tools (macOS), Visual Studio Build Tools (Windows), and Android SDK / NDK (Android).
 
 ```bash
 git clone https://github.com/mitiok2002/clipper.git
@@ -176,10 +179,10 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 ### Основные возможности
 
 - **Синхронизация текста и изображений в реальном времени:** передача текста и картинок до **12 МБ** с настраиваемыми пресетами сжатия.
-- **Скриншоты с Android прямо в буфер Mac:** автоматическая отправка новых скриншотов на компьютер в нужном режиме — `В буфер` (для мгновенного `⌘V`), `Как файл` или `В буфер и файлом`.
+- **Двусторонняя синхронизация скриншотов и изображений:** новые скриншоты с Android автоматически отправляются на связанные устройства **macOS** и **Windows** (`В буфер` для мгновенного `⌘V` / `Ctrl+V`, `Как файл` или `В буфер и файлом`), а скриншоты, скопированные в буфер обмена на компьютере, так же мгновенно прилетают на Android и другие устройства.
 - **Зашифрованная передача файлов чанками:** отправка файлов с отображением прогресса в реальном времени, кнопкой отмены и выбором папки загрузки через системный диалог ОС.
 - **Офлайн-буфер истории на 24 часа:** до **20** последних записей сохраняются для временно отключённых устройств и доставляются после переподключения (записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
-- **Удобная работа в macOS Menu Bar:** приложение живёт в строке меню без иконки в Dock — `Отправить файл…`, `Открыть папку загрузки`, статус устройств, подменю `Недавнее` (5 записей), `Настройки…`, `Выход` и настраиваемая глобальная горячая клавиша (по умолчанию `⌘⇧D`).
+- **Системный трей и горячая клавиша на компьютере:** приложение работает в **Menu Bar на macOS** (без иконки в Dock) и в **системном трее Windows** с быстрым меню (`Отправить файл…`, `Открыть папку загрузки`, статус устройств, подменю `Недавнее` на 5 записей, `Настройки…`, `Выход`) и настраиваемой глобальной клавишей (`⌘⇧D` на macOS / `Ctrl+Shift+D` на Windows).
 - **Поддержка Windows:** синхронизация изображений в буфере обмена, системные диалоги выбора файлов и папок, подсказка прогресса передачи в системном трее и разблокировка через **Windows Hello**.
 - **Темы и языки интерфейса:** **Светлая**, **Тёмная** и **Системная** темы, а также полная локализация на **русский** и **английский** языки (`RU` / `EN`).
 - **Блокировка экрана без сброса хранилища:** защита приложения **PIN-кодом**, **Touch ID** (macOS), **биометрией** (Android) или **Windows Hello** (Windows) без пересоздания зашифрованного хранилища, плюс пропуск секретов из менеджеров паролей.
@@ -204,7 +207,10 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 1. Скачайте `Clipper_x.x.x_x64-setup.exe` (или `Clipper_x.x.x_x64_en-US.msi`) и запустите установщик.
 2. Если **Windows SmartScreen** покажет предупреждение о неизвестном издателе, нажмите **Подробнее → Выполнить в любом случае**.
-3. Запустите **Clipper** и укажите имя устройства. Приложение работает в системном трее с отображением прогресса передачи и поддержкой **Windows Hello**.
+3. Запустите **Clipper** и укажите имя устройства. Приложение работает в системном трее с быстрым меню, отображением прогресса передачи, опциональным автозапуском **«Запускать при входе»** (**Настройки → Система**) и поддержкой **Windows Hello**.
+
+> Данные и зашифрованное хранилище на Windows хранятся в:
+> `%APPDATA%\io.github.mitiok2002.clipper`
 
 #### 3. Android
 
@@ -242,13 +248,13 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 **Clipper** — активный форк проекта **[DecentPaste](https://github.com/decentpaste/decentpaste)** (ответвление от версии **v0.8.1**).
 
-Мы искренне благодарны авторам и контрибьюторам оригинального **DecentPaste** за продуманную архитектуру на **Tauri v2**, **libp2p** и зашифрованном локальном хранилище. Развивая эту основу, Clipper добавляет режим работы в macOS Menu Bar (без иконки в Dock), автоматическую отправку скриншотов с Android (`В буфер`, `Как файл`, `В буфер и файлом`), синхронизацию сжатых изображений до 12 МБ, шифрованную передачу файлов чанками с прогрессом и отменой, поддержку Windows, светлую/тёмную темы, русскую и английскую локализации, блокировку экрана через Touch ID / биометрию / Windows Hello без сброса хранилища, а также 24-часовой офлайн-буфер истории.
+Мы искренне благодарны авторам и контрибьюторам оригинального **DecentPaste** за продуманную архитектуру на **Tauri v2**, **libp2p** и зашифрованном локальном хранилище. Развивая эту основу, Clipper добавляет работу из Menu Bar на macOS и трея на Windows, двустороннюю автоматическую синхронизацию скриншотов и сжатых изображений до 12 МБ, шифрованную передачу файлов чанками с прогрессом и отменой, нативную поддержку изображений и диалогов в Windows, светлую/тёмную темы, русскую и английскую локализации, блокировку экрана через Touch ID / биометрию / Windows Hello без сброса хранилища, а также 24-часовой офлайн-буфер истории.
 
 > Производный проект на базе исходного кода [DecentPaste](https://github.com/decentpaste/decentpaste). DecentPaste™ является товарным знаком проекта DecentPaste. Clipper является независимым форком и не имеет официального одобрения со стороны DecentPaste.
 
 ### Сборка из исходников и скрипты
 
-Требования: Node.js + Yarn, Rust toolchain, Xcode Command Line Tools (для macOS), Android SDK / NDK (для Android).
+Требования: Node.js + Yarn, Rust toolchain, Xcode Command Line Tools (для macOS), Visual Studio Build Tools (для Windows), Android SDK / NDK (для Android).
 
 ```bash
 git clone https://github.com/mitiok2002/clipper.git
