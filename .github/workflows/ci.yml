@@ -175,6 +175,8 @@ jobs:
         run: yarn --cwd clipper-app install
 
       - name: Build macOS bundle
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
         run: yarn --cwd clipper-app tauri build --target aarch64-apple-darwin
 
       - name: Upload macOS artifacts

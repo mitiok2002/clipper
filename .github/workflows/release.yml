@@ -112,7 +112,12 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: yarn --cwd clipper-app tauri build --target ${{ matrix.target }}
+        run: |
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            export APPLE_SIGNING_IDENTITY="-"
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          yarn --cwd clipper-app tauri build --target ${{ matrix.target }}
 
       - name: Upload macOS release assets
         env:
