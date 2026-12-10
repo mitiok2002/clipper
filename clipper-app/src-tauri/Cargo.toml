@@ -1,6 +1,6 @@
 [package]
 name = "clipper-app"
-version = "0.9.0"
+version = "0.9.1"
 description = "Cross-platform clipboard sharing over P2P network"
 authors = ["mitiok2002", "DecentPaste Contributors"]
 edition = "2021"
