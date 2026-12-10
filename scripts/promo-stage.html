@@ -1,0 +1,2824 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clipper Promo Stage</title>
+    <style>
+      @font-face {
+        font-family: 'Outfit';
+        font-style: normal;
+        font-weight: 600;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/outfit-600.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Outfit';
+        font-style: normal;
+        font-weight: 700;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/outfit-700.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Plus Jakarta Sans';
+        font-style: normal;
+        font-weight: 400;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/plus-jakarta-sans-400.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Plus Jakarta Sans';
+        font-style: normal;
+        font-weight: 500;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/plus-jakarta-sans-500.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Plus Jakarta Sans';
+        font-style: normal;
+        font-weight: 600;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/plus-jakarta-sans-600.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'JetBrains Mono';
+        font-style: normal;
+        font-weight: 500;
+        font-display: block;
+        src: url('../clipper-app/src/assets/fonts/jetbrains-mono-500.woff2') format('woff2');
+      }
+
+      :root {
+        --teal-400: #2dd4bf;
+        --teal-500: #14b8a6;
+        --teal-600: #0d9488;
+        --teal-700: #0f766e;
+        --slate-950: #0b1120;
+        --slate-900: #111827;
+        --slate-800: #1e293b;
+        --slate-700: #334155;
+        --slate-400: #94a3b8;
+        --slate-300: #cbd5e1;
+        --light-bg: #f8fafc;
+        --light-card: #ffffff;
+        --emerald-500: #10b981;
+        --amber-500: #f97316;
+        --font-display: 'Outfit', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+        --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+        --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--slate-950);
+        color: #f8fafc;
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: geometricPrecision;
+      }
+
+      /* =====================================================================
+         Video Stage (1280 x 720)
+         ===================================================================== */
+      #video-stage {
+        position: relative;
+        width: 1280px;
+        height: 720px;
+        overflow: hidden;
+        background: var(--slate-950);
+      }
+
+      .bg-mesh {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(900px 600px at 20% 20%, rgba(20, 184, 166, 0.16), transparent 65%),
+          radial-gradient(800px 550px at 85% 75%, rgba(13, 148, 136, 0.18), transparent 65%),
+          radial-gradient(600px 450px at 55% 40%, rgba(16, 185, 129, 0.08), transparent 70%),
+          linear-gradient(155deg, #0b1120 0%, #0f172a 50%, #111827 100%);
+      }
+
+      .bg-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+        background-size: 48px 48px;
+        mask-image: radial-gradient(ellipse 85% 80% at 50% 50%, #000 35%, transparent 100%);
+        -webkit-mask-image: radial-gradient(ellipse 85% 80% at 50% 50%, #000 35%, transparent 100%);
+      }
+
+      .orb {
+        position: absolute;
+        border-radius: 9999px;
+        filter: blur(70px);
+        pointer-events: none;
+      }
+      .orb-1 {
+        width: 420px;
+        height: 420px;
+        background: rgba(20, 184, 166, 0.22);
+        top: -90px;
+        left: -60px;
+      }
+      .orb-2 {
+        width: 460px;
+        height: 460px;
+        background: rgba(13, 148, 136, 0.2);
+        bottom: -120px;
+        right: -70px;
+      }
+      .orb-3 {
+        width: 300px;
+        height: 300px;
+        background: rgba(249, 115, 22, 0.1);
+        top: 220px;
+        left: 520px;
+      }
+
+      .scene {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        pointer-events: none;
+        will-change: transform, opacity;
+      }
+
+      /* Progress bar at bottom */
+      .timeline-track {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.08);
+        z-index: 50;
+      }
+      .timeline-fill {
+        height: 100%;
+        width: 0%;
+        background: linear-gradient(90deg, var(--teal-500), var(--teal-400), var(--emerald-500));
+      }
+
+      /* Shared headers & pills */
+      .scene-header {
+        position: absolute;
+        top: 26px;
+        left: 56px;
+        right: 56px;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 24px;
+      }
+      .scene-title {
+        font-family: var(--font-display);
+        font-size: 36px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #f8fafc;
+        line-height: 1.12;
+      }
+      .scene-title span {
+        color: var(--teal-400);
+      }
+      .scene-subtitle {
+        font-size: 17px;
+        font-weight: 500;
+        color: #94a3b8;
+        margin-top: 6px;
+        line-height: 1.3;
+      }
+      .header-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 16px;
+        border-radius: 9999px;
+        background: rgba(20, 184, 166, 0.14);
+        border: 1px solid rgba(45, 212, 191, 0.36);
+        color: #5eead4;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        margin-top: 4px;
+      }
+      .header-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 9999px;
+        background: var(--teal-400);
+        box-shadow: 0 0 10px var(--teal-400);
+      }
+
+      /* =====================================================================
+         Scene 1 & Scene 5: Hero Intro & Brand Outro
+         ===================================================================== */
+      .hero-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 40px;
+      }
+      .hero-icon-wrap {
+        position: relative;
+        width: 148px;
+        height: 148px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 24px;
+      }
+      .hero-halo {
+        position: absolute;
+        inset: -26px;
+        border-radius: 44px;
+        background: radial-gradient(circle, rgba(20, 184, 166, 0.42) 0%, rgba(13, 148, 136, 0.1) 55%, transparent 72%);
+        filter: blur(12px);
+      }
+      .hero-ring {
+        position: absolute;
+        inset: -8px;
+        border-radius: 40px;
+        border: 1.5px solid rgba(45, 212, 191, 0.35);
+      }
+      .hero-icon-wrap img {
+        position: relative;
+        width: 140px;
+        height: 140px;
+        border-radius: 34px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      }
+      .hero-title {
+        font-family: var(--font-display);
+        font-size: 82px;
+        font-weight: 700;
+        letter-spacing: -0.035em;
+        line-height: 1;
+        background: linear-gradient(135deg, #ffffff 10%, #ccfbf1 65%, #5eead4 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        margin-bottom: 14px;
+      }
+      .hero-tagline {
+        font-size: 28px;
+        font-weight: 500;
+        color: #cbd5e1;
+        letter-spacing: -0.01em;
+        margin-bottom: 32px;
+      }
+      .hero-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        justify-content: center;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 9999px;
+        background: rgba(17, 24, 39, 0.88);
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        color: #e2e8f0;
+        font-size: 16px;
+        font-weight: 600;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      }
+      .pill.accent {
+        background: rgba(20, 184, 166, 0.16);
+        border-color: rgba(45, 212, 191, 0.42);
+        color: #99f6e4;
+      }
+      .pill.emerald {
+        background: rgba(16, 185, 129, 0.15);
+        border-color: rgba(16, 185, 129, 0.4);
+        color: #6ee7b7;
+      }
+      .outro-repo-pill {
+        margin-top: 26px;
+        padding: 13px 26px;
+        border-radius: 9999px;
+        background: rgba(20, 184, 166, 0.16);
+        border: 1.5px solid rgba(45, 212, 191, 0.45);
+        font-family: var(--font-mono);
+        font-size: 20px;
+        font-weight: 500;
+        color: #5eead4;
+      }
+
+      /* =====================================================================
+         Devices Stage (1168 x 572) & Device Frames
+         ===================================================================== */
+      .devices-stage {
+        position: absolute;
+        top: 122px;
+        left: 56px;
+        right: 56px;
+        bottom: 26px;
+      }
+
+      .phone-frame {
+        position: absolute;
+        top: 10px;
+        width: 288px;
+        height: 540px;
+        border-radius: 40px;
+        background: linear-gradient(160deg, #273244 0%, #0f172a 100%);
+        padding: 11px;
+        box-shadow:
+          0 32px 70px rgba(0, 0, 0, 0.65),
+          inset 0 0 0 1.5px rgba(255, 255, 255, 0.16);
+      }
+      .phone-frame.left {
+        left: 14px;
+      }
+      .phone-frame.right {
+        right: 14px;
+      }
+      .phone-screen {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        border-radius: 30px;
+        background: #0d1322;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .phone-status {
+        height: 32px;
+        padding: 8px 18px 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+        flex-shrink: 0;
+        z-index: 5;
+      }
+      .phone-camera {
+        width: 10px;
+        height: 10px;
+        border-radius: 9999px;
+        background: #020617;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      .desktop-window {
+        position: absolute;
+        top: 10px;
+        width: 650px;
+        height: 540px;
+        border-radius: 18px;
+        background: #111827;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        box-shadow: 0 34px 80px rgba(0, 0, 0, 0.68);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .desktop-window.left {
+        left: 14px;
+      }
+      .desktop-window.right {
+        right: 14px;
+      }
+
+      /* Arc & Bridge Layer (strictly inside 202px gap between devices) */
+      .arc-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 20;
+      }
+      .bridge-badge {
+        position: absolute;
+        z-index: 30;
+        padding: 8px 13px;
+        border-radius: 9999px;
+        background: rgba(11, 17, 32, 0.96);
+        border: 1.5px solid var(--teal-400);
+        box-shadow: 0 0 26px rgba(20, 184, 166, 0.5), 0 10px 22px rgba(0, 0, 0, 0.55);
+        color: #f8fafc;
+        font-size: 12px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
+        transform: translate(-50%, -50%);
+      }
+      .bridge-badge img {
+        width: 17px;
+        height: 17px;
+        border-radius: 4px;
+      }
+      .bridge-pulse-ring {
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: var(--teal-400);
+        box-shadow: 0 0 10px var(--teal-400);
+      }
+
+      /* Physical Keycaps */
+      .keycap-cluster {
+        position: absolute;
+        z-index: 35;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border-radius: 16px;
+        background: rgba(11, 17, 32, 0.86);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+      }
+      .keycap {
+        min-width: 46px;
+        height: 44px;
+        padding: 0 13px;
+        border-radius: 10px;
+        background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-bottom: 4px solid #0f172a;
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        color: #f8fafc;
+        font-family: var(--font-display);
+        font-size: 16px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+      }
+      .keycap.pressed {
+        background: linear-gradient(180deg, #14b8a6 0%, #0d9488 100%);
+        border-color: rgba(153, 246, 228, 0.7);
+        border-bottom-width: 2px;
+        transform: translateY(2px);
+        box-shadow: 0 0 18px rgba(45, 212, 191, 0.55);
+      }
+      .keycap-plus {
+        color: #94a3b8;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      /* =====================================================================
+         Scene 2: Android Messages -> macOS Notes
+         ===================================================================== */
+      .android-app-bar {
+        height: 48px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #111827;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+        flex-shrink: 0;
+      }
+      .android-chat-peer {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .avatar-circle {
+        width: 30px;
+        height: 30px;
+        border-radius: 9999px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--font-display);
+        font-size: 13px;
+        font-weight: 700;
+        color: #ffffff;
+        flex-shrink: 0;
+      }
+      .msg-thread {
+        flex: 1;
+        padding: 14px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        position: relative;
+        background: #0b1120;
+      }
+      .msg-date-pill {
+        align-self: center;
+        font-size: 10px;
+        font-weight: 600;
+        color: #94a3b8;
+        padding: 3px 9px;
+        border-radius: 9999px;
+        background: rgba(30, 41, 59, 0.65);
+      }
+      .msg-bubble {
+        max-width: 88%;
+        padding: 9px 12px;
+        border-radius: 16px;
+        font-size: 12px;
+        line-height: 1.42;
+        color: #f1f5f9;
+      }
+      .msg-bubble.in {
+        align-self: flex-start;
+        background: #1e293b;
+        border-bottom-left-radius: 5px;
+        border: 1px solid rgba(148, 163, 184, 0.14);
+      }
+      .msg-bubble.out {
+        align-self: flex-end;
+        background: #1d4ed8;
+        border-bottom-right-radius: 5px;
+      }
+      .msg-url-wrap {
+        position: relative;
+        display: inline-block;
+        margin-top: 6px;
+        padding: 4px 5px;
+        border-radius: 6px;
+        font-family: var(--font-mono);
+        font-size: 10.3px;
+        letter-spacing: -0.02em;
+        color: #7dd3fc;
+        white-space: nowrap;
+      }
+      .msg-select-bg {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 0%;
+        border-radius: 5px;
+        background: rgba(45, 212, 191, 0.34);
+        border: 1px solid rgba(45, 212, 191, 0.55);
+        pointer-events: none;
+      }
+      .teardrop-handle {
+        position: absolute;
+        bottom: -14px;
+        width: 13px;
+        height: 13px;
+        background: #2dd4bf;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+      }
+      .teardrop-handle.left {
+        border-radius: 0 50% 50% 50%;
+        transform: translateX(-85%) rotate(45deg);
+      }
+      .teardrop-handle.right {
+        border-radius: 50% 0 50% 50%;
+        transform: translateX(-15%) rotate(-45deg);
+      }
+
+      .android-floating-toolbar {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        top: 148px;
+        height: 36px;
+        border-radius: 18px;
+        background: #1f2937;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: space-around;
+        padding: 0 6px;
+        z-index: 15;
+      }
+      .toolbar-btn {
+        padding: 5px 10px;
+        border-radius: 14px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+      }
+      .toolbar-btn.lit {
+        background: linear-gradient(135deg, var(--teal-500), var(--teal-600));
+        color: #ffffff;
+        box-shadow: 0 0 14px rgba(20, 184, 166, 0.6);
+      }
+      .toolbar-div {
+        width: 1px;
+        height: 16px;
+        background: rgba(148, 163, 184, 0.22);
+      }
+
+      .android-toast {
+        position: absolute;
+        left: 50%;
+        bottom: 62px;
+        transform: translateX(-50%);
+        padding: 7px 14px;
+        border-radius: 9999px;
+        background: rgba(30, 41, 59, 0.96);
+        border: 1px solid rgba(45, 212, 191, 0.5);
+        color: #f8fafc;
+        font-size: 11.5px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+        white-space: nowrap;
+        z-index: 20;
+      }
+      .android-compose-bar {
+        height: 48px;
+        padding: 0 12px;
+        background: #111827;
+        border-top: 1px solid rgba(148, 163, 184, 0.12);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .compose-pill {
+        flex: 1;
+        height: 32px;
+        border-radius: 9999px;
+        background: #1e293b;
+        padding: 0 12px;
+        display: flex;
+        align-items: center;
+        font-size: 11.5px;
+        color: #94a3b8;
+      }
+
+      /* macOS Notes Window */
+      .mac-titlebar {
+        height: 40px;
+        padding: 0 16px;
+        background: #161c28;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+      }
+      .mac-dots {
+        display: flex;
+        gap: 8px;
+      }
+      .mac-dot {
+        width: 11px;
+        height: 11px;
+        border-radius: 9999px;
+      }
+      .mac-dot.r {
+        background: #ef4444;
+      }
+      .mac-dot.y {
+        background: #f59e0b;
+      }
+      .mac-dot.g {
+        background: #10b981;
+      }
+      .mac-notes-title {
+        font-family: var(--font-display);
+        font-size: 13.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .notes-body-wrap {
+        flex: 1;
+        display: flex;
+        background: #111622;
+        position: relative;
+      }
+      .notes-sidebar {
+        width: 164px;
+        background: #0e131f;
+        border-right: 1px solid rgba(148, 163, 184, 0.12);
+        padding: 14px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .notes-folder {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #fbbf24;
+        padding: 0 8px 4px;
+      }
+      .note-list-item {
+        padding: 9px 10px;
+        border-radius: 10px;
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      .note-list-item.active {
+        background: rgba(251, 191, 36, 0.16);
+        border: 1px solid rgba(251, 191, 36, 0.35);
+        color: #f8fafc;
+      }
+      .notes-editor {
+        flex: 1;
+        padding: 24px 28px;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+      }
+      .notes-stamp {
+        font-size: 11.5px;
+        color: #64748b;
+        text-align: center;
+        margin-bottom: 14px;
+      }
+      .notes-h1 {
+        font-family: var(--font-display);
+        font-size: 24px;
+        font-weight: 700;
+        color: #f8fafc;
+        margin-bottom: 16px;
+      }
+      .notes-line {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 15px;
+        color: #cbd5e1;
+        padding: 8px 0;
+      }
+      .notes-check {
+        width: 17px;
+        height: 17px;
+        border-radius: 9999px;
+        background: rgba(251, 191, 36, 0.22);
+        border: 1.5px solid #fbbf24;
+        color: #fbbf24;
+        font-size: 10px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .notes-deploy-row {
+        margin-top: 10px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: rgba(30, 41, 59, 0.45);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        font-size: 14.5px;
+        color: #e2e8f0;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .pasted-link-span {
+        font-family: var(--font-mono);
+        font-size: 13.5px;
+        color: #5eead4;
+        text-decoration: underline;
+        text-decoration-color: rgba(94, 234, 212, 0.55);
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      .notes-cursor {
+        display: inline-block;
+        width: 2px;
+        height: 19px;
+        background: #fbbf24;
+        vertical-align: middle;
+      }
+      .pasted-via-pill {
+        margin-top: 14px;
+        align-self: flex-start;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 12px;
+        border-radius: 9999px;
+        background: rgba(20, 184, 166, 0.18);
+        border: 1px solid rgba(45, 212, 191, 0.45);
+        color: #5eead4;
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      /* =====================================================================
+         Scene 3: Windows 11 Screenshot -> Android Messenger
+         ===================================================================== */
+      .win-titlebar {
+        height: 38px;
+        padding: 0 0 0 14px;
+        background: #141b29;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+      }
+      .win-title-left {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+      }
+      .win-controls {
+        display: flex;
+        height: 100%;
+      }
+      .win-btn {
+        width: 44px;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #cbd5e1;
+        font-size: 13px;
+      }
+      .win-btn.close {
+        color: #f87171;
+      }
+      .win-viewport {
+        flex: 1;
+        position: relative;
+        overflow: hidden;
+        padding: 18px 20px;
+        background: linear-gradient(180deg, #0f172a 0%, #0b1120 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .kpi-row {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+      }
+      .kpi-card {
+        border-radius: 12px;
+        padding: 12px 14px;
+        background: rgba(30, 41, 59, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+      }
+      .kpi-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: #94a3b8;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .kpi-val-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-top: 6px;
+      }
+      .kpi-val {
+        font-family: var(--font-display);
+        font-size: 22px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .kpi-delta {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #34d399;
+      }
+      .chart-card {
+        border-radius: 14px;
+        padding: 16px 18px;
+        background: rgba(17, 24, 39, 0.92);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        height: 282px;
+        display: flex;
+        flex-direction: column;
+      }
+      .chart-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      .chart-title {
+        font-family: var(--font-display);
+        font-size: 16px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .chart-legend {
+        display: flex;
+        gap: 14px;
+        font-size: 11.5px;
+        color: #cbd5e1;
+      }
+      .legend-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        margin-right: 5px;
+      }
+      .snip-crop-rect {
+        position: absolute;
+        z-index: 15;
+        border: 2.5px dashed #2dd4bf;
+        border-radius: 12px;
+        box-shadow: 0 0 0 900px rgba(2, 6, 23, 0.6);
+        pointer-events: none;
+      }
+      .snip-handle {
+        position: absolute;
+        width: 9px;
+        height: 9px;
+        border-radius: 9999px;
+        background: #ffffff;
+        border: 2px solid #14b8a6;
+      }
+      .snip-toolbar {
+        position: absolute;
+        bottom: 34px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 20;
+        padding: 7px 16px;
+        border-radius: 9999px;
+        background: rgba(15, 23, 42, 0.96);
+        border: 1px solid rgba(45, 212, 191, 0.5);
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+        white-space: nowrap;
+      }
+      .snip-flash {
+        position: absolute;
+        inset: 0;
+        background: #ffffff;
+        z-index: 25;
+        pointer-events: none;
+      }
+      .win-copied-pill {
+        position: absolute;
+        bottom: 20px;
+        right: 22px;
+        z-index: 30;
+        padding: 8px 14px;
+        border-radius: 9999px;
+        background: rgba(11, 17, 32, 0.95);
+        border: 1.5px solid #34d399;
+        color: #6ee7b7;
+        font-size: 12.5px;
+        font-weight: 600;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+      }
+
+      /* Android Messenger + Keyboard Paste */
+      .messenger-body {
+        flex: 1;
+        padding: 10px 12px;
+        background: #0b1120;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow: hidden;
+      }
+      .photo-bubble-out {
+        align-self: flex-end;
+        width: 196px;
+        border-radius: 14px;
+        border-bottom-right-radius: 4px;
+        background: #134e4a;
+        border: 1.5px solid rgba(45, 212, 191, 0.55);
+        padding: 6px;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+      }
+      .photo-bubble-thumb {
+        border-radius: 9px;
+        overflow: hidden;
+        background: #0f172a;
+        height: 92px;
+      }
+      .photo-bubble-meta {
+        margin-top: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 4px;
+        font-size: 10px;
+        color: #99f6e4;
+        font-weight: 600;
+      }
+      .kbd-suggest-strip {
+        height: 38px;
+        padding: 0 10px;
+        background: #161f30;
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+        position: relative;
+      }
+      .kbd-paste-chip {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 9999px;
+        background: rgba(20, 184, 166, 0.2);
+        border: 1px solid rgba(45, 212, 191, 0.55);
+        color: #5eead4;
+        font-size: 11px;
+        font-weight: 600;
+        overflow: hidden;
+      }
+      .tap-ripple {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 34px;
+        height: 34px;
+        border-radius: 9999px;
+        background: rgba(45, 212, 191, 0.55);
+        transform: translate(-50%, -50%) scale(0);
+        pointer-events: none;
+      }
+      .android-keyboard {
+        height: 114px;
+        padding: 7px 6px 8px;
+        background: #0f172a;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .kbd-row {
+        display: flex;
+        justify-content: center;
+        gap: 4px;
+      }
+      .kbd-key {
+        flex: 1;
+        height: 29px;
+        border-radius: 5px;
+        background: #1e293b;
+        color: #cbd5e1;
+        font-size: 11px;
+        font-weight: 500;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* =====================================================================
+         Scene 4: macOS Desktop Send File -> Android Background Notification
+         ===================================================================== */
+      .macos-wallpaper {
+        flex: 1;
+        position: relative;
+        background:
+          radial-gradient(460px 300px at 22% 28%, rgba(20, 184, 166, 0.24), transparent 70%),
+          radial-gradient(420px 280px at 80% 72%, rgba(16, 185, 129, 0.16), transparent 70%),
+          linear-gradient(155deg, #0b1325 0%, #0f1f2e 52%, #09101d 100%);
+        overflow: hidden;
+      }
+      .macos-menubar {
+        height: 34px;
+        padding: 0 14px;
+        background: rgba(15, 23, 42, 0.86);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #f1f5f9;
+      }
+      .menubar-left {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+      }
+      .menubar-left span.muted {
+        font-weight: 500;
+        color: #cbd5e1;
+      }
+      .menubar-right {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .menubar-clipper-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 9px;
+        border-radius: 7px;
+        background: rgba(20, 184, 166, 0.22);
+        border: 1px solid rgba(45, 212, 191, 0.48);
+        color: #5eead4;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .menubar-clipper-pill img {
+        width: 15px;
+        height: 15px;
+        border-radius: 4px;
+      }
+      .menubar-dropdown {
+        position: absolute;
+        top: 42px;
+        right: 16px;
+        width: 268px;
+        border-radius: 14px;
+        background: rgba(17, 24, 39, 0.96);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 22px 50px rgba(0, 0, 0, 0.72);
+        padding: 7px;
+        z-index: 20;
+      }
+      .menu-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 11px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: #e2e8f0;
+      }
+      .menu-row.active {
+        background: rgba(20, 184, 166, 0.24);
+        border: 1px solid rgba(45, 212, 191, 0.42);
+        color: #ffffff;
+        font-weight: 600;
+      }
+      .menu-shortcut {
+        font-family: var(--font-sans);
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #94a3b8;
+        letter-spacing: 0.04em;
+      }
+      .menu-sep {
+        height: 1px;
+        margin: 5px 8px;
+        background: rgba(148, 163, 184, 0.16);
+      }
+      .selected-file-chip {
+        margin: 6px 4px 2px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: rgba(20, 184, 166, 0.14);
+        border: 1px solid rgba(45, 212, 191, 0.4);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #99f6e4;
+      }
+      .desktop-hud {
+        position: absolute;
+        left: 24px;
+        top: 66px;
+        width: 332px;
+        border-radius: 16px;
+        background: rgba(17, 24, 39, 0.94);
+        border: 1px solid rgba(45, 212, 191, 0.35);
+        box-shadow: 0 22px 52px rgba(0, 0, 0, 0.6);
+        padding: 18px 20px;
+        z-index: 15;
+      }
+      .progress-track-md {
+        height: 10px;
+        border-radius: 9999px;
+        background: #1e293b;
+        overflow: hidden;
+        margin: 12px 0 10px;
+      }
+      .progress-fill-md {
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, var(--teal-600), var(--teal-400), #34d399);
+        box-shadow: 0 0 14px rgba(20, 184, 166, 0.55);
+      }
+      .macos-dock {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 7px 12px;
+        border-radius: 16px;
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .dock-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+      }
+
+      /* Android Home/Lock Screen + Notification */
+      .android-wallpaper {
+        flex: 1;
+        position: relative;
+        background:
+          radial-gradient(220px 220px at 70% 25%, rgba(20, 184, 166, 0.28), transparent 70%),
+          radial-gradient(200px 240px at 20% 80%, rgba(16, 185, 129, 0.2), transparent 70%),
+          linear-gradient(170deg, #091120 0%, #0f1f2c 55%, #080d1a 100%);
+      }
+      .android-notif-card {
+        position: absolute;
+        top: 12px;
+        left: 11px;
+        right: 11px;
+        border-radius: 18px;
+        background: rgba(20, 29, 46, 0.96);
+        border: 1px solid rgba(45, 212, 191, 0.42);
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
+        padding: 12px 13px;
+        z-index: 15;
+      }
+      .notif-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 6px;
+      }
+      .notif-app {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #99f6e4;
+      }
+      .notif-app img {
+        width: 15px;
+        height: 15px;
+        border-radius: 4px;
+      }
+      .notif-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #f8fafc;
+        line-height: 1.3;
+      }
+      .notif-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        margin-top: 3px;
+      }
+      .notif-actions {
+        margin-top: 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .notif-btn {
+        padding: 4px 11px;
+        border-radius: 9999px;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .notif-btn.primary {
+        background: rgba(20, 184, 166, 0.22);
+        border: 1px solid rgba(45, 212, 191, 0.45);
+        color: #5eead4;
+      }
+      .notif-btn.ghost {
+        background: rgba(148, 163, 184, 0.14);
+        color: #cbd5e1;
+      }
+      .lock-clock-wrap {
+        position: absolute;
+        top: 188px;
+        left: 0;
+        right: 0;
+        text-align: center;
+      }
+      .lock-clock {
+        font-family: var(--font-display);
+        font-size: 62px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        color: rgba(248, 250, 252, 0.9);
+        line-height: 1;
+      }
+      .lock-date {
+        font-size: 13px;
+        font-weight: 500;
+        color: #94a3b8;
+        margin-top: 8px;
+      }
+      .lock-quiet-pill {
+        position: absolute;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 6px 12px;
+        border-radius: 9999px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        color: #94a3b8;
+        font-size: 10.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      /* =====================================================================
+         Static README Cards (960 x 624) - High Legibility at 260px width
+         ===================================================================== */
+      #static-stage {
+        display: none;
+        position: relative;
+        width: 960px;
+        height: 624px;
+        overflow: hidden;
+        background:
+          radial-gradient(620px 420px at 15% 15%, rgba(20, 184, 166, 0.2), transparent 65%),
+          radial-gradient(620px 420px at 88% 85%, rgba(13, 148, 136, 0.22), transparent 65%),
+          linear-gradient(155deg, #0b1120 0%, #0f172a 55%, #111827 100%);
+        padding: 34px 38px;
+      }
+      .static-panel {
+        display: none;
+        width: 100%;
+        height: 100%;
+        flex-direction: column;
+      }
+      .static-panel.active {
+        display: flex;
+      }
+      .static-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 22px;
+      }
+      .static-h1 {
+        font-family: var(--font-display);
+        font-size: 36px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #f8fafc;
+        line-height: 1.12;
+      }
+      .static-sub {
+        font-size: 20px;
+        font-weight: 500;
+        color: #94a3b8;
+        margin-top: 6px;
+      }
+      .static-badge-lg {
+        padding: 10px 18px;
+        border-radius: 9999px;
+        font-size: 16px;
+        font-weight: 700;
+        background: rgba(20, 184, 166, 0.18);
+        border: 1.5px solid rgba(45, 212, 191, 0.45);
+        color: #5eead4;
+        white-space: nowrap;
+      }
+
+      /* Static Card 1: Sync */
+      .static-sync-body {
+        position: relative;
+        flex: 1;
+        display: flex;
+        align-items: stretch;
+        gap: 28px;
+      }
+      .static-phone {
+        width: 264px;
+        border-radius: 32px;
+        background: #1e293b;
+        padding: 10px;
+        border: 1.5px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 24px 50px rgba(0, 0, 0, 0.55);
+        display: flex;
+      }
+      .static-phone-inner {
+        flex: 1;
+        border-radius: 24px;
+        background: #0b1120;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .static-mac {
+        flex: 1;
+        border-radius: 22px;
+        background: #111827;
+        border: 1.5px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 24px 50px rgba(0, 0, 0, 0.55);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .static-mac-bar {
+        height: 42px;
+        padding: 0 18px;
+        background: #0f172a;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .static-mac-body {
+        flex: 1;
+        padding: 18px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .static-item-card {
+        border-radius: 16px;
+        padding: 16px 18px;
+        background: rgba(30, 41, 59, 0.72);
+        border: 1.5px solid rgba(45, 212, 191, 0.45);
+      }
+
+      /* Static Card 2: Menubar */
+      .static-menubar-shell {
+        flex: 1;
+        border-radius: 22px;
+        background: #0f172a;
+        border: 1.5px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 24px 55px rgba(0, 0, 0, 0.55);
+        overflow: hidden;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+      }
+      .static-menubar-top {
+        height: 48px;
+        padding: 0 20px;
+        background: #111827;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 17px;
+        font-weight: 600;
+        color: #f1f5f9;
+      }
+      .static-menubar-grid {
+        flex: 1;
+        padding: 24px;
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        gap: 24px;
+        align-items: start;
+      }
+
+      /* Static Card 3: Security */
+      .static-sec-themes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 22px;
+        margin-bottom: 20px;
+        flex: 1;
+      }
+      .static-sec-badges {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Shared SVG Gradients (never display:none so url(#...) resolves everywhere) -->
+    <svg width="0" height="0" style="position: absolute; pointer-events: none" aria-hidden="true">
+      <defs>
+        <linearGradient id="tealArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#14b8a6" />
+          <stop offset="50%" stop-color="#2dd4bf" />
+          <stop offset="100%" stop-color="#10b981" />
+        </linearGradient>
+        <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0f172a" />
+          <stop offset="52%" stop-color="#134e4a" />
+          <stop offset="100%" stop-color="#0d9488" />
+        </linearGradient>
+        <linearGradient id="sunGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#fbbf24" />
+          <stop offset="100%" stop-color="#f97316" />
+        </linearGradient>
+      </defs>
+    </svg>
+
+    <!-- ===================================================================
+         VIDEO STAGE (1280 x 720)
+         =================================================================== -->
+    <div id="video-stage">
+      <div class="bg-mesh"></div>
+      <div class="bg-grid"></div>
+      <div id="orb-1" class="orb orb-1"></div>
+      <div id="orb-2" class="orb orb-2"></div>
+      <div id="orb-3" class="orb orb-3"></div>
+
+      <!-- SCENE 1: HOOK / INTRO (0.0 - 3.2s) -->
+      <section id="scene-1" class="scene">
+        <div class="hero-center">
+          <div id="s1-icon" class="hero-icon-wrap">
+            <div class="hero-halo"></div>
+            <div class="hero-ring"></div>
+            <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+          </div>
+          <h1 id="s1-title" class="hero-title">Clipper</h1>
+          <p id="s1-tagline" class="hero-tagline">Copy on one device. Paste on another.</p>
+          <div class="hero-pills">
+            <div id="s1-pill-0" class="pill">macOS</div>
+            <div id="s1-pill-1" class="pill">Windows</div>
+            <div id="s1-pill-2" class="pill">Android</div>
+            <div id="s1-pill-3" class="pill accent">Local Wi-Fi</div>
+            <div id="s1-pill-4" class="pill emerald">No Cloud</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2: COPY ON ANDROID -> PASTE ON MAC (3.2 - 9.4s) -->
+      <section id="scene-2" class="scene">
+        <div class="scene-header" id="s2-header">
+          <div>
+            <h2 class="scene-title">Copy on Android. <span>Paste on Mac.</span></h2>
+            <p class="scene-subtitle">No app switching — Clipper works silently in the background</p>
+          </div>
+          <div class="header-badge"><span class="header-dot"></span>Instant LAN Sync</div>
+        </div>
+
+        <div class="devices-stage">
+          <!-- Left: Android Messages -->
+          <div class="phone-frame left" id="s2-phone">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span>09:41</span>
+                <span class="phone-camera"></span>
+                <span>5G · 94%</span>
+              </div>
+              <div class="android-app-bar">
+                <div class="android-chat-peer">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.3">
+                    <path d="M19 12H5M12 19l-7-7 7-7"></path>
+                  </svg>
+                  <div class="avatar-circle" style="background: linear-gradient(135deg, #0d9488, #2563eb)">M</div>
+                  <div>
+                    <div style="font-size: 13px; font-weight: 700; color: #f8fafc">Messages · Maya</div>
+                    <div style="font-size: 10px; color: #94a3b8">RCS · Today</div>
+                  </div>
+                </div>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2">
+                  <circle cx="12" cy="5" r="1.5"></circle>
+                  <circle cx="12" cy="12" r="1.5"></circle>
+                  <circle cx="12" cy="19" r="1.5"></circle>
+                </svg>
+              </div>
+
+              <div class="msg-thread">
+                <div class="msg-date-pill">Today 09:40</div>
+                <div class="msg-bubble in">Staging build #482 passed all checks.</div>
+                <div class="msg-bubble out">Nice! Send over the deploy URL</div>
+
+                <div class="msg-bubble in" style="width: 242px; max-width: 100%; padding: 10px 10px 14px; margin-top: 40px">
+                  <div style="font-size: 12px; color: #e2e8f0">Here's the deploy link:</div>
+                  <div class="msg-url-wrap" id="s2-url-wrap">
+                    <div id="s2-select-bg" class="msg-select-bg" style="width: 0%; opacity: 0"></div>
+                    <span style="position: relative; z-index: 2">https://app.company.io/deploy/482</span>
+                    <div id="s2-handle-l" class="teardrop-handle left" style="left: 0%; opacity: 0"></div>
+                    <div id="s2-handle-r" class="teardrop-handle right" style="left: 0%; opacity: 0"></div>
+                  </div>
+                </div>
+
+                <!-- Native Android Floating Selection Toolbar -->
+                <div id="s2-toolbar" class="android-floating-toolbar" style="opacity: 0">
+                  <div id="s2-copy-btn" class="toolbar-btn">Copy</div>
+                  <div class="toolbar-div"></div>
+                  <div class="toolbar-btn">Share</div>
+                  <div class="toolbar-div"></div>
+                  <div class="toolbar-btn">Select all</div>
+                </div>
+
+                <div id="s2-toast" class="android-toast" style="opacity: 0">
+                  <span style="color: #34d399">✓</span> Copied
+                </div>
+              </div>
+
+              <div class="android-compose-bar">
+                <div class="compose-pill">Text message</div>
+                <div
+                  style="
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 9999px;
+                    background: #1e293b;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    color: #94a3b8;
+                    font-size: 14px;
+                  "
+                >
+                  +
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Center Bridge Arc (strictly in 302..504 gap) -->
+          <svg class="arc-layer" viewBox="0 0 1168 572">
+            <path
+              d="M 304 235 Q 403 135 502 205"
+              fill="none"
+              stroke="rgba(45, 212, 191, 0.16)"
+              stroke-width="2.5"
+              stroke-dasharray="6 6"
+            />
+            <path
+              id="s2-arc-glow"
+              d="M 304 235 Q 403 135 502 205"
+              fill="none"
+              stroke="url(#tealArcGrad)"
+              stroke-width="3.5"
+              stroke-linecap="round"
+              stroke-dasharray="260"
+              stroke-dashoffset="260"
+            />
+            <circle id="s2-arc-dot" cx="304" cy="235" r="5" fill="#2dd4bf" opacity="0" />
+          </svg>
+
+          <div id="s2-bridge" class="bridge-badge" style="opacity: 0; left: 403px; top: 185px">
+            <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+            <span>Clipper · LAN</span>
+            <span class="bridge-pulse-ring"></span>
+          </div>
+
+          <!-- Right: macOS Notes -->
+          <div class="desktop-window right" id="s2-mac">
+            <div class="mac-titlebar">
+              <div class="mac-dots">
+                <span class="mac-dot r"></span>
+                <span class="mac-dot y"></span>
+                <span class="mac-dot g"></span>
+              </div>
+              <div class="mac-notes-title">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                </svg>
+                Project Notes — MacBook Air
+              </div>
+              <div style="font-size: 11.5px; color: #94a3b8; font-weight: 500">Notes</div>
+            </div>
+
+            <div class="notes-body-wrap">
+              <div class="notes-sidebar">
+                <div class="notes-folder">iCloud · Notes</div>
+                <div class="note-list-item active">
+                  <div style="font-weight: 700; color: #f8fafc">Release #482</div>
+                  <div style="font-size: 10.5px; color: #94a3b8; margin-top: 2px">09:41 · Deploy link</div>
+                </div>
+                <div class="note-list-item">
+                  <div style="font-weight: 600">Sprint Checklist</div>
+                  <div style="font-size: 10.5px; color: #64748b; margin-top: 2px">Yesterday</div>
+                </div>
+                <div class="note-list-item">
+                  <div style="font-weight: 600">Architecture</div>
+                  <div style="font-size: 10.5px; color: #64748b; margin-top: 2px">Mon</div>
+                </div>
+              </div>
+
+              <div class="notes-editor">
+                <div class="notes-stamp">Today at 9:41 AM</div>
+                <div class="notes-h1">Release #482 Notes</div>
+                <div class="notes-line">
+                  <span class="notes-check">✓</span>
+                  <span>Staging build green &amp; verified</span>
+                </div>
+                <div class="notes-line">
+                  <span class="notes-check">✓</span>
+                  <span>Notify release channel after deploy</span>
+                </div>
+
+                <div id="s2-deploy-row" class="notes-deploy-row">
+                  <span style="color: #94a3b8; font-weight: 600">Deploy link:</span>
+                  <span id="s2-pasted-link" class="pasted-link-span" style="display: none">
+                    https://app.company.io/deploy/482
+                  </span>
+                  <span id="s2-cursor" class="notes-cursor"></span>
+                </div>
+
+                <div id="s2-pasted-pill" class="pasted-via-pill" style="opacity: 0">
+                  <img
+                    class="clipper-icon"
+                    src="../clipper-app/src-tauri/icons/icon.png"
+                    style="width: 16px; height: 16px; border-radius: 4px"
+                    alt="Clipper"
+                  />
+                  ✓ Pasted via Clipper
+                </div>
+
+                <!-- Physical Cmd + V Keycaps -->
+                <div id="s2-keycaps" class="keycap-cluster" style="right: 26px; bottom: 26px; opacity: 0">
+                  <div id="s2-key-cmd" class="keycap">⌘</div>
+                  <span class="keycap-plus">+</span>
+                  <div id="s2-key-v" class="keycap">V</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3: SCREENSHOT ON WINDOWS -> PASTE ON ANDROID (9.4 - 15.4s) -->
+      <section id="scene-3" class="scene">
+        <div class="scene-header" id="s3-header">
+          <div>
+            <h2 class="scene-title">Screenshot on Windows. <span>Paste on Android.</span></h2>
+            <p class="scene-subtitle">Snip anything on desktop — drop it right into mobile chat</p>
+          </div>
+          <div class="header-badge"><span class="header-dot"></span>Instant Image Sync</div>
+        </div>
+
+        <div class="devices-stage">
+          <!-- Left: Windows 11 Desktop App -->
+          <div class="desktop-window left" id="s3-win">
+            <div class="win-titlebar">
+              <div class="win-title-left">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2.2">
+                  <rect x="3" y="3" width="18" height="18" rx="4"></rect>
+                  <path d="M8 16V12M12 16V8M16 16v-5"></path>
+                </svg>
+                Revenue Analytics — Dashboard
+              </div>
+              <div class="win-controls">
+                <div class="win-btn">—</div>
+                <div class="win-btn">□</div>
+                <div class="win-btn close">×</div>
+              </div>
+            </div>
+
+            <div class="win-viewport">
+              <div class="kpi-row">
+                <div class="kpi-card">
+                  <div class="kpi-label">Monthly Revenue</div>
+                  <div class="kpi-val-row">
+                    <span class="kpi-val">$148.2K</span>
+                    <span class="kpi-delta">+18.4%</span>
+                  </div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Active Teams</div>
+                  <div class="kpi-val-row">
+                    <span class="kpi-val">12,480</span>
+                    <span class="kpi-delta">+9.2%</span>
+                  </div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Conversion</div>
+                  <div class="kpi-val-row">
+                    <span class="kpi-val">4.85%</span>
+                    <span class="kpi-delta">+0.6%</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Revenue Bar Chart Card -->
+              <div class="chart-card">
+                <div class="chart-header">
+                  <div class="chart-title">Q4 Revenue Breakdown</div>
+                  <div class="chart-legend">
+                    <span><span class="legend-dot" style="background: #2dd4bf"></span>Direct</span>
+                    <span><span class="legend-dot" style="background: #f59e0b"></span>Enterprise</span>
+                  </div>
+                </div>
+                <svg viewBox="0 0 560 190" width="100%" height="100%">
+                  <line x1="36" y1="20" x2="544" y2="20" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4" />
+                  <line x1="36" y1="65" x2="544" y2="65" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4" />
+                  <line x1="36" y1="110" x2="544" y2="110" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4" />
+                  <line x1="36" y1="155" x2="544" y2="155" stroke="rgba(148,163,184,0.28)" />
+                  <text x="6" y="24" fill="#64748b" font-size="10" font-family="Plus Jakarta Sans, sans-serif">$160k</text>
+                  <text x="6" y="69" fill="#64748b" font-size="10" font-family="Plus Jakarta Sans, sans-serif">$120k</text>
+                  <text x="12" y="114" fill="#64748b" font-size="10" font-family="Plus Jakarta Sans, sans-serif">$80k</text>
+                  <text x="12" y="158" fill="#64748b" font-size="10" font-family="Plus Jakarta Sans, sans-serif">$0</text>
+                  <!-- Jul -->
+                  <rect x="64" y="88" width="22" height="67" rx="5" fill="#14b8a6" />
+                  <rect x="90" y="106" width="22" height="49" rx="5" fill="#f59e0b" />
+                  <text x="78" y="175" fill="#94a3b8" font-size="11" font-family="Plus Jakarta Sans, sans-serif">Jul</text>
+                  <!-- Aug -->
+                  <rect x="146" y="76" width="22" height="79" rx="5" fill="#14b8a6" />
+                  <rect x="172" y="96" width="22" height="59" rx="5" fill="#f59e0b" />
+                  <text x="158" y="175" fill="#94a3b8" font-size="11" font-family="Plus Jakarta Sans, sans-serif">Aug</text>
+                  <!-- Sep -->
+                  <rect x="228" y="64" width="22" height="91" rx="5" fill="#14b8a6" />
+                  <rect x="254" y="88" width="22" height="67" rx="5" fill="#f59e0b" />
+                  <text x="240" y="175" fill="#94a3b8" font-size="11" font-family="Plus Jakarta Sans, sans-serif">Sep</text>
+                  <!-- Oct -->
+                  <rect x="310" y="54" width="22" height="101" rx="5" fill="#2dd4bf" />
+                  <rect x="336" y="74" width="22" height="81" rx="5" fill="#fb923c" />
+                  <text x="322" y="175" fill="#94a3b8" font-size="11" font-family="Plus Jakarta Sans, sans-serif">Oct</text>
+                  <!-- Nov -->
+                  <rect x="392" y="42" width="22" height="113" rx="5" fill="#2dd4bf" />
+                  <rect x="418" y="62" width="22" height="93" rx="5" fill="#fb923c" />
+                  <text x="404" y="175" fill="#94a3b8" font-size="11" font-family="Plus Jakarta Sans, sans-serif">Nov</text>
+                  <!-- Dec -->
+                  <rect x="474" y="26" width="22" height="129" rx="5" fill="#2dd4bf" />
+                  <rect x="500" y="46" width="22" height="109" rx="5" fill="#f59e0b" />
+                  <text x="486" y="175" fill="#f8fafc" font-size="11" font-weight="700" font-family="Plus Jakarta Sans, sans-serif">Dec</text>
+                </svg>
+              </div>
+
+              <!-- Snipping Tool Overlay -->
+              <div id="s3-snip-toolbar" class="snip-toolbar" style="opacity: 0">
+                <span style="color: #2dd4bf">✂</span> Snipping Tool · Rectangular Snip
+              </div>
+              <div id="s3-snip-rect" class="snip-crop-rect" style="left: 18px; top: 108px; width: 614px; height: 286px; opacity: 0">
+                <div class="snip-handle" style="left: -5px; top: -5px"></div>
+                <div class="snip-handle" style="right: -5px; top: -5px"></div>
+                <div class="snip-handle" style="left: -5px; bottom: -5px"></div>
+                <div class="snip-handle" style="right: -5px; bottom: -5px"></div>
+              </div>
+              <div id="s3-flash" class="snip-flash" style="opacity: 0"></div>
+              <div id="s3-win-copied" class="win-copied-pill" style="opacity: 0">✓ Copied to clipboard</div>
+
+              <!-- Win + Shift + S Keycaps -->
+              <div id="s3-keycaps" class="keycap-cluster" style="left: 50%; bottom: 20px; transform: translateX(-50%); opacity: 0">
+                <div id="s3-key-win" class="keycap">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M1 2.5L7.5 1.5V7.5H1V2.5ZM8.5 1.35L15 0.5V7.5H8.5V1.35ZM1 8.5H7.5V14.5L1 13.5V8.5ZM8.5 8.5H15V15.5L8.5 14.65V8.5Z" />
+                  </svg>
+                  Win
+                </div>
+                <span class="keycap-plus">+</span>
+                <div id="s3-key-shift" class="keycap">Shift</div>
+                <span class="keycap-plus">+</span>
+                <div id="s3-key-s" class="keycap">S</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Center Bridge Arc (strictly in 664..866 gap) -->
+          <svg class="arc-layer" viewBox="0 0 1168 572">
+            <path
+              d="M 666 250 Q 765 145 864 250"
+              fill="none"
+              stroke="rgba(45, 212, 191, 0.16)"
+              stroke-width="2.5"
+              stroke-dasharray="6 6"
+            />
+            <path
+              id="s3-arc-glow"
+              d="M 666 250 Q 765 145 864 250"
+              fill="none"
+              stroke="url(#tealArcGrad)"
+              stroke-width="3.5"
+              stroke-linecap="round"
+              stroke-dasharray="280"
+              stroke-dashoffset="280"
+            />
+            <circle id="s3-arc-dot" cx="666" cy="250" r="5" fill="#2dd4bf" opacity="0" />
+          </svg>
+
+          <div id="s3-bridge" class="bridge-badge" style="opacity: 0; left: 765px; top: 195px">
+            <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+            <span>PNG · 184 KB</span>
+            <span class="bridge-pulse-ring"></span>
+          </div>
+
+          <!-- Right: Android Messenger -->
+          <div class="phone-frame right" id="s3-phone">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span>09:42</span>
+                <span class="phone-camera"></span>
+                <span>Wi-Fi · 94%</span>
+              </div>
+              <div class="android-app-bar" style="height: 44px">
+                <div class="android-chat-peer">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.3">
+                    <path d="M19 12H5M12 19l-7-7 7-7"></path>
+                  </svg>
+                  <div class="avatar-circle" style="background: linear-gradient(135deg, #f97316, #ec4899)">A</div>
+                  <div>
+                    <div style="font-size: 13px; font-weight: 700; color: #f8fafc">Alex</div>
+                    <div style="font-size: 10px; color: #34d399; font-weight: 600">● online</div>
+                  </div>
+                </div>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72"></path>
+                </svg>
+              </div>
+
+              <div class="messenger-body">
+                <div class="msg-bubble in" style="font-size: 11.5px; padding: 8px 10px">
+                  Can you send the Q4 revenue chart?
+                </div>
+                <div class="msg-bubble out" style="font-size: 11.5px; padding: 8px 10px">
+                  Snipping it from Windows now
+                </div>
+
+                <!-- Pasted Screenshot Bubble -->
+                <div id="s3-chat-photo" class="photo-bubble-out" style="opacity: 0">
+                  <div class="photo-bubble-thumb">
+                    <svg viewBox="0 0 220 110" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                      <rect width="220" height="110" fill="#0f172a" />
+                      <text x="10" y="18" fill="#f8fafc" font-size="10" font-weight="700" font-family="Plus Jakarta Sans, sans-serif">
+                        Q4 Revenue Breakdown
+                      </text>
+                      <rect x="20" y="54" width="12" height="36" rx="2" fill="#14b8a6" />
+                      <rect x="34" y="64" width="12" height="26" rx="2" fill="#f59e0b" />
+                      <rect x="56" y="46" width="12" height="44" rx="2" fill="#14b8a6" />
+                      <rect x="70" y="58" width="12" height="32" rx="2" fill="#f59e0b" />
+                      <rect x="92" y="40" width="12" height="50" rx="2" fill="#14b8a6" />
+                      <rect x="106" y="52" width="12" height="38" rx="2" fill="#f59e0b" />
+                      <rect x="128" y="34" width="12" height="56" rx="2" fill="#2dd4bf" />
+                      <rect x="142" y="44" width="12" height="46" rx="2" fill="#fb923c" />
+                      <rect x="164" y="24" width="12" height="66" rx="2" fill="#2dd4bf" />
+                      <rect x="178" y="36" width="12" height="54" rx="2" fill="#f59e0b" />
+                      <line x1="12" y1="92" x2="206" y2="92" stroke="rgba(148,163,184,0.35)" />
+                    </svg>
+                  </div>
+                  <div class="photo-bubble-meta">
+                    <span>09:42</span>
+                    <span>✓✓</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="android-compose-bar" style="height: 40px">
+                <div class="compose-pill" style="height: 28px; font-size: 11px">Message…</div>
+                <div
+                  style="
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 9999px;
+                    background: linear-gradient(135deg, #14b8a6, #0d9488);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    color: #fff;
+                    font-size: 12px;
+                    font-weight: 700;
+                  "
+                >
+                  ↑
+                </div>
+              </div>
+
+              <!-- Keyboard Clipboard Suggestion Strip -->
+              <div class="kbd-suggest-strip">
+                <div id="s3-paste-chip" class="kbd-paste-chip" style="opacity: 0">
+                  <span>🖼 Tap to paste screenshot</span>
+                  <div id="s3-tap-ripple" class="tap-ripple"></div>
+                </div>
+              </div>
+
+              <!-- Compact Android Keyboard -->
+              <div class="android-keyboard">
+                <div class="kbd-row">
+                  <div class="kbd-key">q</div><div class="kbd-key">w</div><div class="kbd-key">e</div><div class="kbd-key">r</div><div class="kbd-key">t</div><div class="kbd-key">y</div><div class="kbd-key">u</div><div class="kbd-key">i</div><div class="kbd-key">o</div><div class="kbd-key">p</div>
+                </div>
+                <div class="kbd-row" style="padding: 0 10px">
+                  <div class="kbd-key">a</div><div class="kbd-key">s</div><div class="kbd-key">d</div><div class="kbd-key">f</div><div class="kbd-key">g</div><div class="kbd-key">h</div><div class="kbd-key">j</div><div class="kbd-key">k</div><div class="kbd-key">l</div>
+                </div>
+                <div class="kbd-row">
+                  <div class="kbd-key" style="flex: 1.4; background: #334155">⇧</div>
+                  <div class="kbd-key" style="flex: 4.5">English</div>
+                  <div class="kbd-key" style="flex: 1.4; background: #0d9488; color: #fff">↵</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4: SEND FILE FROM MAC -> RECEIVE ON ANDROID (15.4 - 20.8s) -->
+      <section id="scene-4" class="scene">
+        <div class="scene-header" id="s4-header">
+          <div>
+            <h2 class="scene-title">Send a file from Mac. <span>Receive on Android.</span></h2>
+            <p class="scene-subtitle">Direct Wi-Fi transfer — saved straight to Downloads</p>
+          </div>
+          <div class="header-badge"><span class="header-dot"></span>Direct LAN Stream</div>
+        </div>
+
+        <div class="devices-stage">
+          <!-- Left: macOS Desktop -->
+          <div class="desktop-window left" id="s4-mac">
+            <div class="macos-menubar">
+              <div class="menubar-left">
+                <span style="font-size: 15px"></span>
+                <span style="font-weight: 700">Finder</span>
+                <span class="muted">File</span>
+                <span class="muted">Edit</span>
+                <span class="muted">View</span>
+                <span class="muted">Window</span>
+              </div>
+              <div class="menubar-right">
+                <div class="menubar-clipper-pill" id="s4-menubar-pill">
+                  <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+                  <span id="s4-menubar-pct">Ready</span>
+                </div>
+                <span style="color: #94a3b8">Wi-Fi</span>
+                <span>09:41</span>
+              </div>
+            </div>
+
+            <div class="macos-wallpaper">
+              <!-- Clipper Menu Bar Dropdown (right side: x 366..634) -->
+              <div id="s4-dropdown" class="menubar-dropdown" style="opacity: 0">
+                <div class="menu-row">
+                  <span>Show Clipper</span>
+                  <span class="menu-shortcut">⇧⌘D</span>
+                </div>
+                <div id="s4-send-row" class="menu-row active">
+                  <span>Send File…</span>
+                  <span class="menu-shortcut">⌘O</span>
+                </div>
+                <div id="s4-file-chip" class="selected-file-chip" style="opacity: 0">
+                  <span>📄</span>
+                  <span>Presentation_Q4.pdf · 62.5 MB</span>
+                </div>
+                <div class="menu-sep"></div>
+                <div class="menu-row">
+                  <span style="display: inline-flex; align-items: center; gap: 6px; color: #34d399; font-weight: 600">
+                    <span class="status-dot"></span> OnePlus 15 · LAN
+                  </span>
+                </div>
+              </div>
+
+              <!-- Compact Desktop Transfer HUD (left side: x 24..356) -->
+              <div id="s4-hud" class="desktop-hud" style="opacity: 0">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
+                  <span style="font-size: 11px; font-weight: 700; color: #5eead4; text-transform: uppercase; letter-spacing: 0.06em">
+                    Sending to OnePlus 15
+                  </span>
+                  <span id="s4-hud-pct" style="font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #2dd4bf">
+                    18%
+                  </span>
+                </div>
+                <div style="font-family: var(--font-display); font-size: 17px; font-weight: 700; color: #f8fafc">
+                  Presentation_Q4.pdf
+                </div>
+                <div id="s4-hud-sub" style="font-size: 12px; color: #94a3b8; margin-top: 3px">
+                  62.5 MB · 48 MB/s · LAN
+                </div>
+                <div class="progress-track-md">
+                  <div id="s4-hud-fill" class="progress-fill-md" style="width: 18%"></div>
+                </div>
+                <div style="font-family: var(--font-mono); font-size: 11px; color: #6ee7b7">
+                  AES-256-GCM · Direct Wi-Fi
+                </div>
+              </div>
+
+              <!-- Subtle macOS Dock -->
+              <div class="macos-dock">
+                <div class="dock-icon" style="background: linear-gradient(135deg, #38bdf8, #2563eb)"></div>
+                <div class="dock-icon" style="background: linear-gradient(135deg, #fbbf24, #f59e0b)"></div>
+                <div class="dock-icon" style="background: linear-gradient(135deg, #34d399, #059669)"></div>
+                <div class="dock-icon" style="background: linear-gradient(135deg, #334155, #0f172a); border: 1px solid rgba(255,255,255,0.2)"></div>
+                <img class="clipper-icon dock-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Center Bridge Stream (strictly in 664..866 gap) -->
+          <svg class="arc-layer" viewBox="0 0 1168 572">
+            <path
+              d="M 666 245 Q 765 145 864 210"
+              fill="none"
+              stroke="rgba(45, 212, 191, 0.16)"
+              stroke-width="2.5"
+              stroke-dasharray="6 6"
+            />
+            <path
+              id="s4-arc-glow"
+              d="M 666 245 Q 765 145 864 210"
+              fill="none"
+              stroke="url(#tealArcGrad)"
+              stroke-width="3.5"
+              stroke-linecap="round"
+              stroke-dasharray="280"
+              stroke-dashoffset="280"
+            />
+            <circle id="s4-pulse-0" cx="666" cy="245" r="5" fill="#2dd4bf" opacity="0" />
+            <circle id="s4-pulse-1" cx="666" cy="245" r="5" fill="#34d399" opacity="0" />
+            <circle id="s4-pulse-2" cx="666" cy="245" r="4.5" fill="#5eead4" opacity="0" />
+          </svg>
+
+          <div id="s4-bridge" class="bridge-badge" style="opacity: 0; left: 765px; top: 175px">
+            <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+            <span>48 MB/s · Encrypted</span>
+          </div>
+
+          <!-- Right: Android Home/Lock Screen + Background Notification -->
+          <div class="phone-frame right" id="s4-phone">
+            <div class="phone-screen">
+              <div class="android-wallpaper">
+                <div class="phone-status">
+                  <span>09:41</span>
+                  <span class="phone-camera"></span>
+                  <span>Wi-Fi · 94%</span>
+                </div>
+
+                <!-- Lock Screen Clock (below notification area, zero overlap) -->
+                <div class="lock-clock-wrap">
+                  <div class="lock-clock">09:41</div>
+                  <div class="lock-date">Tue, Dec 10</div>
+                </div>
+
+                <!-- Native Android Notification Card -->
+                <div id="s4-notif" class="android-notif-card" style="top: 44px; opacity: 0">
+                  <div class="notif-head">
+                    <div class="notif-app">
+                      <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+                      <span>Clipper</span>
+                    </div>
+                    <span style="font-size: 10px; color: #94a3b8">now</span>
+                  </div>
+
+                  <div id="s4-notif-title" class="notif-title">Receiving Presentation_Q4.pdf (18%)</div>
+                  <div id="s4-notif-sub" class="notif-sub">62.5 MB · Direct Wi-Fi</div>
+
+                  <div id="s4-notif-progress-wrap" class="progress-track-md" style="height: 7px; margin: 9px 0 6px">
+                    <div id="s4-notif-fill" class="progress-fill-md" style="width: 18%"></div>
+                  </div>
+
+                  <div id="s4-notif-actions-recv" class="notif-actions" style="margin-top: 4px">
+                    <span style="font-size: 11px; font-weight: 600; color: #fca5a5">Cancel</span>
+                  </div>
+
+                  <div id="s4-notif-actions-done" class="notif-actions" style="display: none">
+                    <div class="notif-btn primary">Open</div>
+                    <div class="notif-btn ghost">Share</div>
+                  </div>
+                </div>
+
+                <div class="lock-quiet-pill">Receiving silently in background</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 5: OUTRO (20.8 - 24.0s) -->
+      <section id="scene-5" class="scene">
+        <div class="hero-center">
+          <div id="s5-icon" class="hero-icon-wrap" style="margin-bottom: 22px">
+            <div class="hero-halo"></div>
+            <div class="hero-ring"></div>
+            <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
+          </div>
+          <h2 id="s5-title" class="hero-title" style="font-size: 76px; margin-bottom: 14px">Clipper</h2>
+          <p id="s5-tagline" class="hero-tagline" style="margin-bottom: 30px">
+            Works silently in the background.
+          </p>
+          <div class="hero-pills">
+            <div id="s5-pill-0" class="pill accent">E2E Encrypted (X25519 + AES-256)</div>
+            <div id="s5-pill-1" class="pill emerald">No Cloud</div>
+            <div id="s5-pill-2" class="pill">Open Source · Apache-2.0</div>
+          </div>
+          <div id="s5-repo" class="outro-repo-pill">github.com/mitiok2002/clipper</div>
+        </div>
+      </section>
+
+      <div class="timeline-track">
+        <div id="timeline-fill" class="timeline-fill"></div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         STATIC README CARDS (960 x 624)
+         =================================================================== -->
+    <div id="static-stage">
+      <!-- PANEL 1: SYNC -->
+      <div id="panel-sync" class="static-panel">
+        <div class="static-head">
+          <div>
+            <div class="static-h1">Instant LAN Sync</div>
+            <div class="static-sub">Text &amp; screenshots across Android, macOS &amp; Windows</div>
+          </div>
+          <div class="static-badge-lg">AES-256-GCM</div>
+        </div>
+        <div class="static-sync-body">
+          <div class="static-phone">
+            <div class="static-phone-inner">
+              <div style="display: flex; align-items: center; gap: 10px">
+                <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" style="width: 30px; height: 30px; border-radius: 8px" />
+                <div>
+                  <div style="font-family: var(--font-display); font-size: 19px; font-weight: 700; color: #f8fafc">OnePlus 15</div>
+                  <div style="font-size: 14px; font-weight: 600; color: #34d399">● Wi-Fi LAN</div>
+                </div>
+              </div>
+              <div style="border-radius: 14px; padding: 13px; background: #111827; border: 1.5px solid rgba(45, 212, 191, 0.45)">
+                <div style="font-size: 13px; font-weight: 700; color: #94a3b8; text-transform: uppercase; margin-bottom: 6px">Copied Text</div>
+                <div style="font-family: var(--font-mono); font-size: 14px; color: #5eead4; line-height: 1.35; white-space: nowrap">ssh deploy@10.0.0.14</div>
+              </div>
+              <div style="flex: 1; border-radius: 14px; overflow: hidden; border: 1.5px solid rgba(45, 212, 191, 0.35); position: relative">
+                <svg viewBox="0 0 240 200" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                  <rect width="240" height="200" fill="url(#skyGrad)" />
+                  <circle cx="178" cy="54" r="24" fill="url(#sunGrad)" opacity="0.92" />
+                  <path d="M0 140 Q65 95 130 120 T240 110 L240 200 L0 200 Z" fill="#0f766e" opacity="0.85" />
+                  <path d="M0 165 L78 100 L148 148 L205 92 L240 130 L240 200 L0 200 Z" fill="#0b1120" opacity="0.9" />
+                </svg>
+                <div style="position: absolute; left: 8px; right: 8px; bottom: 8px; background: rgba(11, 17, 32, 0.9); border-radius: 10px; padding: 6px 10px; font-size: 13px; font-weight: 700; color: #5eead4; text-align: center">
+                  Auto-send Screenshot
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="static-mac">
+            <div class="static-mac-bar">
+              <div class="mac-dots">
+                <span class="mac-dot r"></span>
+                <span class="mac-dot y"></span>
+                <span class="mac-dot g"></span>
+              </div>
+              <div style="font-family: var(--font-display); font-size: 17px; font-weight: 700; color: #f8fafc">MacBook Air · Clipper</div>
+              <div style="font-size: 14px; font-weight: 700; color: #34d399">⌘V Ready</div>
+            </div>
+            <div class="static-mac-body">
+              <div class="static-item-card">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
+                  <span style="padding: 5px 12px; border-radius: 9999px; background: rgba(249, 115, 22, 0.2); color: #fb923c; font-size: 15px; font-weight: 700">OnePlus 15</span>
+                  <span style="padding: 5px 12px; border-radius: 9999px; background: rgba(16, 185, 129, 0.2); color: #34d399; font-size: 15px; font-weight: 700">⌘V Ready</span>
+                </div>
+                <div style="font-family: var(--font-mono); font-size: 20px; font-weight: 500; color: #f8fafc">
+                  ssh deploy@10.0.0.14
+                </div>
+              </div>
+
+              <div class="static-item-card" style="display: flex; align-items: center; gap: 18px; flex: 1">
+                <div style="width: 112px; height: 120px; border-radius: 14px; overflow: hidden; flex-shrink: 0; border: 1.5px solid rgba(45, 212, 191, 0.45)">
+                  <svg viewBox="0 0 240 240" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                    <rect width="240" height="240" fill="url(#skyGrad)" />
+                    <circle cx="178" cy="64" r="28" fill="url(#sunGrad)" opacity="0.92" />
+                    <path d="M0 165 Q65 115 130 140 T240 130 L240 240 L0 240 Z" fill="#0f766e" opacity="0.85" />
+                    <path d="M0 190 L78 120 L148 168 L205 110 L240 148 L240 240 L0 240 Z" fill="#0b1120" opacity="0.9" />
+                  </svg>
+                </div>
+                <div>
+                  <div style="font-family: var(--font-display); font-size: 23px; font-weight: 700; color: #f8fafc; margin-bottom: 6px">
+                    Screenshot Synced
+                  </div>
+                  <div style="font-family: var(--font-mono); font-size: 17px; color: #cbd5e1; margin-bottom: 10px">
+                    1080×2400 · 184 KB
+                  </div>
+                  <span style="padding: 5px 12px; border-radius: 9999px; background: rgba(20, 184, 166, 0.2); color: #5eead4; font-size: 15px; font-weight: 700">
+                    Paste with ⌘V
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANEL 2: MENUBAR -->
+      <div id="panel-menubar" class="static-panel">
+        <div class="static-head">
+          <div>
+            <div class="static-h1">Menu Bar &amp; Encrypted Files</div>
+            <div class="static-sub">Live transfer progress &amp; quick controls on desktop</div>
+          </div>
+          <div class="static-badge-lg">Direct LAN</div>
+        </div>
+        <div class="static-menubar-shell">
+          <div class="static-menubar-top">
+            <div style="display: flex; align-items: center; gap: 22px">
+              <span style="font-size: 20px"></span>
+              <span>Clipper</span>
+              <span style="color: #94a3b8; font-weight: 500">Devices</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 16px">
+              <div style="display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 10px; background: rgba(20, 184, 166, 0.24); border: 1.5px solid rgba(45, 212, 191, 0.55); color: #5eead4; font-size: 17px; font-weight: 700">
+                <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" style="width: 20px; height: 20px; border-radius: 5px" />
+                ↓ 68%
+              </div>
+              <span style="color: #cbd5e1">9:43</span>
+            </div>
+          </div>
+
+          <div class="static-menubar-grid">
+            <!-- Transfer Card -->
+            <div style="border-radius: 18px; background: #111827; border: 1.5px solid rgba(45, 212, 191, 0.4); padding: 24px; display: flex; flex-direction: column; gap: 18px; height: 100%; justify-content: center">
+              <div style="display: flex; align-items: center; justify-content: space-between">
+                <span style="padding: 6px 14px; border-radius: 9999px; background: rgba(249, 115, 22, 0.2); color: #fb923c; font-size: 16px; font-weight: 700">From: OnePlus 15</span>
+                <span style="font-family: var(--font-display); font-size: 36px; font-weight: 700; color: #2dd4bf">68%</span>
+              </div>
+              <div>
+                <div style="font-family: var(--font-display); font-size: 26px; font-weight: 700; color: #f8fafc">report-q4.pdf</div>
+                <div style="font-size: 18px; font-weight: 500; color: #94a3b8; margin-top: 4px">62.5 MB · 48.2 MB/s</div>
+              </div>
+              <div style="height: 18px; border-radius: 9999px; background: #1e293b; overflow: hidden">
+                <div style="width: 68%; height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #0d9488, #2dd4bf, #34d399)"></div>
+              </div>
+              <div style="font-family: var(--font-mono); font-size: 15px; color: #5eead4">
+                SHA-256 Verified · AES-256-GCM
+              </div>
+            </div>
+
+            <!-- Menu Bar Dropdown -->
+            <div style="border-radius: 18px; background: #111827; border: 1.5px solid rgba(148, 163, 184, 0.3); padding: 14px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5)">
+              <div style="display: flex; justify-content: space-between; padding: 11px 14px; border-radius: 10px; background: rgba(20, 184, 166, 0.22); font-size: 18px; font-weight: 700; color: #ffffff">
+                <span>Show Clipper</span>
+                <span style="font-family: var(--font-mono); color: #99f6e4">⇧⌘D</span>
+              </div>
+              <div style="padding: 11px 14px; font-size: 18px; font-weight: 600; color: #e2e8f0">Send File…</div>
+              <div style="padding: 11px 14px; font-size: 18px; font-weight: 600; color: #e2e8f0">Open Downloads</div>
+              <div style="height: 1px; background: rgba(148, 163, 184, 0.2); margin: 4px 10px"></div>
+              <div style="padding: 10px 14px; font-size: 17px; font-weight: 700; color: #34d399">● OnePlus 15</div>
+              <div style="display: flex; justify-content: space-between; padding: 10px 14px; font-size: 17px; font-weight: 600; color: #cbd5e1">
+                <span>Auto-Sync</span>
+                <span style="color: #2dd4bf">On ✓</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANEL 3: SECURITY & THEMES -->
+      <div id="panel-security" class="static-panel">
+        <div class="static-head">
+          <div>
+            <div class="static-h1">Themes &amp; Zero-Cloud Security</div>
+            <div class="static-sub">Adaptive Light &amp; Dark UI with hardware-locked encryption</div>
+          </div>
+          <div class="static-badge-lg" style="background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7">
+            Zero Cloud
+          </div>
+        </div>
+
+        <div class="static-sec-themes">
+          <div style="border-radius: 20px; background: #ffffff; border: 2px solid #cbd5e1; padding: 22px; display: flex; flex-direction: column; justify-content: space-between; color: #0f172a">
+            <div style="display: flex; align-items: center; justify-content: space-between">
+              <div style="font-family: var(--font-display); font-size: 24px; font-weight: 700; display: inline-flex; align-items: center; gap: 10px">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#0d9488" stroke-width="2.3">
+                  <circle cx="12" cy="12" r="4"></circle>
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+                </svg>
+                Light Mode
+              </div>
+              <span style="padding: 5px 12px; border-radius: 9999px; background: #ccfbf1; color: #0f766e; font-size: 15px; font-weight: 700">System</span>
+            </div>
+            <div style="border-radius: 14px; background: #f1f5f9; border: 1.5px solid #cbd5e1; padding: 16px">
+              <div style="font-size: 15px; font-weight: 700; color: #c2410c; margin-bottom: 6px">OnePlus 15 · Paired</div>
+              <div style="font-family: var(--font-mono); font-size: 18px; font-weight: 500; color: #0f172a">ssh deploy@10.0.0.14</div>
+            </div>
+            <div style="font-size: 16px; font-weight: 600; color: #0d9488">Clean daylight contrast</div>
+          </div>
+
+          <div style="border-radius: 20px; background: #111827; border: 2px solid rgba(45, 212, 191, 0.45); padding: 22px; display: flex; flex-direction: column; justify-content: space-between; color: #f8fafc">
+            <div style="display: flex; align-items: center; justify-content: space-between">
+              <div style="font-family: var(--font-display); font-size: 24px; font-weight: 700; display: inline-flex; align-items: center; gap: 10px">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2.3">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+                Dark Mode
+              </div>
+              <span style="padding: 5px 12px; border-radius: 9999px; background: rgba(20, 184, 166, 0.22); color: #5eead4; font-size: 15px; font-weight: 700">OLED</span>
+            </div>
+            <div style="border-radius: 14px; background: #1e293b; border: 1.5px solid rgba(148, 163, 184, 0.24); padding: 16px">
+              <div style="font-size: 15px; font-weight: 700; color: #fb923c; margin-bottom: 6px">OnePlus 15 · Paired</div>
+              <div style="font-family: var(--font-mono); font-size: 18px; font-weight: 500; color: #f8fafc">ssh deploy@10.0.0.14</div>
+            </div>
+            <div style="font-size: 16px; font-weight: 600; color: #2dd4bf">Deep slate low-glare UI</div>
+          </div>
+        </div>
+
+        <div class="static-sec-badges">
+          <div style="border-radius: 16px; background: #111827; border: 1.5px solid rgba(45, 212, 191, 0.35); padding: 16px 18px">
+            <div style="font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #5eead4">X25519 + AES-256</div>
+            <div style="font-size: 16px; font-weight: 500; color: #cbd5e1; margin-top: 4px">E2E Encrypted Sync</div>
+          </div>
+          <div style="border-radius: 16px; background: #111827; border: 1.5px solid rgba(45, 212, 191, 0.35); padding: 16px 18px">
+            <div style="font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #6ee7b7">Touch ID &amp; PIN</div>
+            <div style="font-size: 16px; font-weight: 500; color: #cbd5e1; margin-top: 4px">Biometric Vault Lock</div>
+          </div>
+          <div style="border-radius: 16px; background: #111827; border: 1.5px solid rgba(45, 212, 191, 0.35); padding: 16px 18px">
+            <div style="font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #fb923c">24h Offline Buffer</div>
+            <div style="font-size: 16px; font-weight: 500; color: #cbd5e1; margin-top: 4px">Encrypted Catch-up</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // =====================================================================
+      // Deterministic Math & Easing Helpers
+      // =====================================================================
+      const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const easeOutCubic = (t) => 1 - Math.pow(1 - clamp01(t), 3);
+      const easeInOutCubic = (t) => {
+        const x = clamp01(t);
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      };
+      const easeOutBack = (t) => {
+        const x = clamp01(t);
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      };
+      const seg = (t, start, end) => clamp01((t - start) / (end - start));
+
+      // Quadratic Bezier point at u in [0, 1]
+      function quadBezier(p0, p1, p2, u) {
+        const m = 1 - u;
+        return {
+          x: m * m * p0.x + 2 * m * u * p1.x + u * u * p2.x,
+          y: m * m * p0.y + 2 * m * u * p1.y + u * u * p2.y,
+        };
+      }
+
+      // Scene envelope: smooth fade-in at start, smooth fade-out at end
+      function sceneAlpha(t, start, end, fadeIn = 0.32, fadeOut = 0.32) {
+        if (t < start || t > end) return 0;
+        const aIn = fadeIn > 0 ? easeOutCubic(seg(t, start, start + fadeIn)) : 1;
+        const aOut = fadeOut > 0 ? 1 - easeInOutCubic(seg(t, end - fadeOut, end)) : 1;
+        return Math.min(aIn, aOut);
+      }
+
+      const $ = (id) => document.getElementById(id);
+
+      window.setIconDataUrl = function (url) {
+        const imgs = document.querySelectorAll('img.clipper-icon');
+        imgs.forEach((img) => {
+          img.src = url;
+        });
+      };
+
+      window.renderStaticCard = function (name) {
+        $('video-stage').style.display = 'none';
+        $('static-stage').style.display = 'block';
+        ['panel-sync', 'panel-menubar', 'panel-security'].forEach((id) => {
+          const el = $(id);
+          if (el) el.classList.toggle('active', id === 'panel-' + name);
+        });
+      };
+
+      window.renderAt = function (tRaw) {
+        const t = Math.max(0, Math.min(24, Number(tRaw) || 0));
+        $('static-stage').style.display = 'none';
+        $('video-stage').style.display = 'block';
+
+        // Ambient orbs & progress bar
+        $('orb-1').style.transform = `translate(${Math.sin(t * 0.4) * 35}px, ${Math.cos(t * 0.3) * 25}px)`;
+        $('orb-2').style.transform = `translate(${Math.cos(t * 0.35) * -35}px, ${Math.sin(t * 0.25) * -28}px)`;
+        $('orb-3').style.transform = `translate(${Math.sin(t * 0.5) * 24}px, ${Math.cos(t * 0.45) * 20}px)`;
+        $('timeline-fill').style.width = `${(t / 24) * 100}%`;
+
+        // -------------------------------------------------------------------
+        // SCENE 1: 0.0 - 3.2s (Hook / Intro)
+        // -------------------------------------------------------------------
+        const a1 = sceneAlpha(t, 0.0, 3.3, 0.16, 0.28);
+        const s1 = $('scene-1');
+        s1.style.opacity = a1.toFixed(4);
+        if (a1 > 0) {
+          const iconIn = easeOutBack(seg(t, 0.04, 0.7));
+          const titleIn = easeOutCubic(seg(t, 0.25, 0.85));
+          const tagIn = easeOutCubic(seg(t, 0.48, 1.05));
+          const exitScale = lerp(1, 0.96, easeInOutCubic(seg(t, 2.95, 3.3)));
+
+          s1.style.transform = `scale(${exitScale.toFixed(4)})`;
+          $('s1-icon').style.transform = `scale(${lerp(0.68, 1, iconIn).toFixed(4)})`;
+          $('s1-icon').style.opacity = clamp01(iconIn).toFixed(4);
+
+          $('s1-title').style.opacity = titleIn.toFixed(4);
+          $('s1-title').style.transform = `translateY(${lerp(22, 0, titleIn).toFixed(2)}px)`;
+
+          $('s1-tagline').style.opacity = tagIn.toFixed(4);
+          $('s1-tagline').style.transform = `translateY(${lerp(16, 0, tagIn).toFixed(2)}px)`;
+
+          for (let i = 0; i < 5; i++) {
+            const p = easeOutCubic(seg(t, 0.72 + i * 0.11, 1.15 + i * 0.11));
+            const el = $('s1-pill-' + i);
+            el.style.opacity = p.toFixed(4);
+            el.style.transform = `translateY(${lerp(14, 0, p).toFixed(2)}px)`;
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // SCENE 2: 3.2 - 9.4s (Copy on Android Messages -> Paste on macOS Notes)
+        // -------------------------------------------------------------------
+        const a2 = sceneAlpha(t, 3.08, 9.5, 0.28, 0.28);
+        const s2 = $('scene-2');
+        s2.style.opacity = a2.toFixed(4);
+        if (a2 > 0) {
+          const enter = easeOutCubic(seg(t, 3.12, 3.72));
+          $('s2-header').style.opacity = enter.toFixed(4);
+          $('s2-header').style.transform = `translateY(${lerp(12, 0, enter).toFixed(2)}px)`;
+          $('s2-phone').style.transform = `translateX(${lerp(-24, 0, enter).toFixed(2)}px)`;
+          $('s2-mac').style.transform = `translateX(${lerp(24, 0, enter).toFixed(2)}px)`;
+
+          // 3.8 - 4.7s: Selection highlight expands over URL with teardrop handles
+          const selP = easeInOutCubic(seg(t, 3.8, 4.7));
+          const selKeep = t < 5.3 ? 1 : 1 - easeOutCubic(seg(t, 5.3, 5.55));
+          const selOp = t < 3.8 ? 0 : Math.min(clamp01(seg(t, 3.8, 3.92)), selKeep);
+          $('s2-select-bg').style.width = `${(selP * 100).toFixed(1)}%`;
+          $('s2-select-bg').style.opacity = selOp.toFixed(4);
+          $('s2-handle-l').style.opacity = selOp.toFixed(4);
+          $('s2-handle-r').style.left = `${(selP * 100).toFixed(1)}%`;
+          $('s2-handle-r').style.opacity = selOp.toFixed(4);
+
+          // 4.7 - 5.3s: Native Android dark floating toolbar + Copy press + Copied toast
+          const tbIn = easeOutBack(seg(t, 4.7, 4.92));
+          const tbOut = 1 - easeOutCubic(seg(t, 5.25, 5.45));
+          const tbAlpha = t < 4.7 ? 0 : Math.min(clamp01(tbIn), tbOut);
+          $('s2-toolbar').style.opacity = tbAlpha.toFixed(4);
+          $('s2-toolbar').style.transform = `translateY(${lerp(8, 0, clamp01(tbIn)).toFixed(2)}px)`;
+
+          const copyLit = t >= 4.86 && t <= 5.32;
+          $('s2-copy-btn').classList.toggle('lit', copyLit);
+          const copyPress = t >= 4.92 && t <= 5.14 ? 0.94 : 1.0;
+          $('s2-copy-btn').style.transform = `scale(${copyPress})`;
+
+          const toastIn = easeOutCubic(seg(t, 4.9, 5.04));
+          const toastOut = 1 - easeOutCubic(seg(t, 5.7, 6.0));
+          const toastAlpha = t < 4.98 ? 0 : Math.min(toastIn, toastOut);
+          $('s2-toast').style.opacity = toastAlpha.toFixed(4);
+          $('s2-toast').style.transform = `translate(-50%, ${lerp(10, 0, toastIn).toFixed(2)}px)`;
+
+          // 5.3 - 6.3s: Center bridge arc & Clipper badge strictly in gap
+          const flyU = easeInOutCubic(seg(t, 5.3, 6.3));
+          const bridgeAlpha =
+            t < 5.3 ? 0 : t < 6.08 ? clamp01(seg(t, 5.3, 5.48)) : 1 - clamp01(seg(t, 6.08, 6.32));
+          const arcPt = quadBezier({ x: 304, y: 235 }, { x: 403, y: 135 }, { x: 502, y: 205 }, flyU);
+          $('s2-arc-glow').style.strokeDashoffset = `${lerp(260, 0, flyU).toFixed(1)}`;
+          $('s2-arc-dot').setAttribute('cx', arcPt.x.toFixed(1));
+          $('s2-arc-dot').setAttribute('cy', arcPt.y.toFixed(1));
+          $('s2-arc-dot').setAttribute('opacity', bridgeAlpha.toFixed(3));
+
+          const bx = lerp(374, 432, flyU);
+          const by = lerp(196, 178, Math.sin(flyU * Math.PI));
+          $('s2-bridge').style.left = `${bx.toFixed(1)}px`;
+          $('s2-bridge').style.top = `${by.toFixed(1)}px`;
+          $('s2-bridge').style.opacity = bridgeAlpha.toFixed(4);
+
+          // 6.4 - 7.1s: Cmd + V keycaps press down in Notes
+          const keyIn = easeOutCubic(seg(t, 6.4, 6.62));
+          const keyOut = 1 - easeOutCubic(seg(t, 7.25, 7.55));
+          const keyAlpha = t < 6.4 ? 0 : Math.min(keyIn, keyOut);
+          $('s2-keycaps').style.opacity = keyAlpha.toFixed(4);
+          $('s2-keycaps').style.transform = `translateY(${lerp(12, 0, keyIn).toFixed(2)}px)`;
+          const isCmdDown = t >= 6.65 && t <= 7.12;
+          const isVDown = t >= 6.75 && t <= 7.1;
+          $('s2-key-cmd').classList.toggle('pressed', isCmdDown);
+          $('s2-key-v').classList.toggle('pressed', isVDown);
+
+          // 7.1 - 9.1s: Pasted URL + teal highlight flash + Pasted via Clipper pill
+          const pasted = t >= 7.1;
+          $('s2-pasted-link').style.display = pasted ? 'inline-block' : 'none';
+          if (pasted) {
+            const flashP = 1 - easeOutCubic(seg(t, 7.1, 7.85));
+            $('s2-pasted-link').style.background = `rgba(45, 212, 191, ${(0.08 + 0.28 * flashP).toFixed(3)})`;
+            $('s2-deploy-row').style.borderColor = `rgba(45, 212, 191, ${(0.28 + 0.42 * flashP).toFixed(3)})`;
+            const pillIn = easeOutCubic(seg(t, 7.15, 7.45));
+            $('s2-pasted-pill').style.opacity = pillIn.toFixed(4);
+            $('s2-pasted-pill').style.transform = `translateY(${lerp(8, 0, pillIn).toFixed(2)}px)`;
+            $('s2-cursor').style.opacity = '0.85';
+          } else {
+            $('s2-deploy-row').style.borderColor = 'rgba(148, 163, 184, 0.16)';
+            $('s2-pasted-pill').style.opacity = '0';
+            const blink = Math.sin(t * 8) > 0 ? 1 : 0.25;
+            $('s2-cursor').style.opacity = blink.toFixed(2);
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // SCENE 3: 9.4 - 15.4s (Windows Screenshot -> Android Messenger)
+        // -------------------------------------------------------------------
+        const a3 = sceneAlpha(t, 9.28, 15.5, 0.28, 0.28);
+        const s3 = $('scene-3');
+        s3.style.opacity = a3.toFixed(4);
+        if (a3 > 0) {
+          const enter = easeOutCubic(seg(t, 9.32, 9.9));
+          $('s3-header').style.opacity = enter.toFixed(4);
+          $('s3-header').style.transform = `translateY(${lerp(12, 0, enter).toFixed(2)}px)`;
+          $('s3-win').style.transform = `translateX(${lerp(-24, 0, enter).toFixed(2)}px)`;
+          $('s3-phone').style.transform = `translateX(${lerp(24, 0, enter).toFixed(2)}px)`;
+
+          // 9.9 - 10.5s: Win + Shift + S keycaps press down
+          const kIn = easeOutCubic(seg(t, 9.9, 10.12));
+          const kOut = 1 - easeOutCubic(seg(t, 10.45, 10.68));
+          const kAlpha = t < 9.9 ? 0 : Math.min(kIn, kOut);
+          $('s3-keycaps').style.opacity = kAlpha.toFixed(4);
+          $('s3-key-win').classList.toggle('pressed', t >= 10.05 && t <= 10.48);
+          $('s3-key-shift').classList.toggle('pressed', t >= 10.12 && t <= 10.48);
+          $('s3-key-s').classList.toggle('pressed', t >= 10.2 && t <= 10.48);
+
+          // 10.5 - 11.8s: Snipping Tool dimmed overlay & crop rectangle drag
+          const snipIn = easeOutCubic(seg(t, 10.5, 10.68));
+          const snipOut = 1 - easeOutCubic(seg(t, 11.82, 12.05));
+          const snipAlpha = t < 10.5 ? 0 : Math.min(snipIn, snipOut);
+          const dragP = easeOutCubic(seg(t, 10.55, 11.55));
+          $('s3-snip-toolbar').style.opacity = snipAlpha.toFixed(4);
+          $('s3-snip-rect').style.opacity = snipAlpha.toFixed(4);
+          $('s3-snip-rect').style.width = `${lerp(90, 614, dragP).toFixed(1)}px`;
+          $('s3-snip-rect').style.height = `${lerp(56, 286, dragP).toFixed(1)}px`;
+
+          // 11.8s shutter flash + Copied to clipboard pill
+          let flashOp = 0;
+          if (t >= 11.78 && t <= 12.16) {
+            const fp = seg(t, 11.78, 12.16);
+            flashOp = fp < 0.25 ? fp / 0.25 : 1 - (fp - 0.25) / 0.75;
+          }
+          $('s3-flash').style.opacity = (flashOp * 0.82).toFixed(4);
+
+          const copiedIn = easeOutCubic(seg(t, 11.85, 12.1));
+          const copiedOut = 1 - easeOutCubic(seg(t, 13.0, 13.35));
+          $('s3-win-copied').style.opacity = (t < 11.85 ? 0 : Math.min(copiedIn, copiedOut)).toFixed(4);
+
+          // 11.9 - 12.9s: Center bridge PNG badge glides across gap
+          const flyU = easeInOutCubic(seg(t, 11.9, 12.9));
+          const bridgeAlpha =
+            t < 11.9 ? 0 : t < 12.7 ? clamp01(seg(t, 11.9, 12.1)) : 1 - clamp01(seg(t, 12.7, 12.95));
+          const arcPt = quadBezier({ x: 666, y: 250 }, { x: 765, y: 145 }, { x: 864, y: 250 }, flyU);
+          $('s3-arc-glow').style.strokeDashoffset = `${lerp(280, 0, flyU).toFixed(1)}`;
+          $('s3-arc-dot').setAttribute('cx', arcPt.x.toFixed(1));
+          $('s3-arc-dot').setAttribute('cy', arcPt.y.toFixed(1));
+          $('s3-arc-dot').setAttribute('opacity', bridgeAlpha.toFixed(3));
+
+          const bx = lerp(740, 790, flyU);
+          const by = lerp(196, 178, Math.sin(flyU * Math.PI));
+          $('s3-bridge').style.left = `${bx.toFixed(1)}px`;
+          $('s3-bridge').style.top = `${by.toFixed(1)}px`;
+          $('s3-bridge').style.opacity = bridgeAlpha.toFixed(4);
+
+          // 12.8 - 13.5s: Keyboard clipboard suggestion strip appears & gets tapped
+          const chipIn = easeOutCubic(seg(t, 12.75, 13.0));
+          const chipOut = 1 - easeOutCubic(seg(t, 13.55, 13.8));
+          const chipAlpha = t < 12.75 ? 0 : Math.min(chipIn, chipOut);
+          $('s3-paste-chip').style.opacity = chipAlpha.toFixed(4);
+
+          const tapP = seg(t, 13.05, 13.48);
+          if (t >= 13.05 && t <= 13.5) {
+            $('s3-tap-ripple').style.transform = `translate(-50%, -50%) scale(${lerp(0.2, 2.6, tapP).toFixed(2)})`;
+            $('s3-tap-ripple').style.opacity = (1 - tapP).toFixed(3);
+            $('s3-paste-chip').style.transform = `scale(${tapP < 0.5 ? 0.94 : 1.0})`;
+          } else {
+            $('s3-tap-ripple').style.opacity = '0';
+            $('s3-paste-chip').style.transform = 'scale(1)';
+          }
+
+          // 13.5 - 15.1s: Cropped chart screenshot appears as outgoing photo bubble
+          const photoIn = easeOutBack(seg(t, 13.5, 13.88));
+          $('s3-chat-photo').style.opacity = clamp01(photoIn).toFixed(4);
+          $('s3-chat-photo').style.transform = `translateY(${lerp(16, 0, clamp01(photoIn)).toFixed(2)}px) scale(${lerp(0.9, 1, clamp01(photoIn)).toFixed(3)})`;
+        }
+
+        // -------------------------------------------------------------------
+        // SCENE 4: 15.4 - 20.8s (Send file from Mac -> Receive on Android)
+        // -------------------------------------------------------------------
+        const a4 = sceneAlpha(t, 15.28, 20.9, 0.28, 0.28);
+        const s4 = $('scene-4');
+        s4.style.opacity = a4.toFixed(4);
+        if (a4 > 0) {
+          const enter = easeOutCubic(seg(t, 15.32, 15.9));
+          $('s4-header').style.opacity = enter.toFixed(4);
+          $('s4-header').style.transform = `translateY(${lerp(12, 0, enter).toFixed(2)}px)`;
+          $('s4-mac').style.transform = `translateX(${lerp(-24, 0, enter).toFixed(2)}px)`;
+          $('s4-phone').style.transform = `translateX(${lerp(24, 0, enter).toFixed(2)}px)`;
+
+          // 15.8 - 16.6s: Clipper Menu Bar dropdown opens with Send File... + selected chip
+          const dropIn = easeOutCubic(seg(t, 15.75, 16.05));
+          const dropOut = 1 - easeOutCubic(seg(t, 17.25, 17.55));
+          const dropAlpha = t < 15.75 ? 0 : Math.min(dropIn, dropOut);
+          $('s4-dropdown').style.opacity = dropAlpha.toFixed(4);
+          $('s4-dropdown').style.transform = `translateY(${lerp(-8, 0, dropIn).toFixed(2)}px)`;
+
+          const chipIn = easeOutCubic(seg(t, 16.05, 16.3));
+          $('s4-file-chip').style.opacity = chipIn.toFixed(4);
+          $('s4-send-row').style.transform = t >= 15.98 && t <= 16.22 ? 'scale(0.97)' : 'scale(1)';
+
+          // 16.8 - 19.2s: Transfer progress 18% -> 100% (hits ~68% right at 18.2s)
+          const progP = clamp01(seg(t, 16.75, 19.15));
+          const pct = Math.round(lerp(18, 100, progP));
+          const isSending = t >= 16.75;
+          const isDone = pct >= 100;
+
+          if (!isSending) {
+            $('s4-menubar-pct').textContent = 'Ready';
+          } else if (isDone) {
+            $('s4-menubar-pct').textContent = '↑ 100%';
+          } else {
+            $('s4-menubar-pct').textContent = `↑ ${pct}%`;
+          }
+
+          // Compact Desktop HUD (16.65s -> 20.6s)
+          const hudIn = easeOutCubic(seg(t, 16.65, 17.0));
+          $('s4-hud').style.opacity = hudIn.toFixed(4);
+          $('s4-hud').style.transform = `translateY(${lerp(10, 0, hudIn).toFixed(2)}px)`;
+          $('s4-hud-pct').textContent = `${pct}%`;
+          $('s4-hud-fill').style.width = `${pct}%`;
+          $('s4-hud-sub').textContent = isDone
+            ? '62.5 MB · Sent to OnePlus 15'
+            : '62.5 MB · 48 MB/s · LAN';
+
+          // 17.0 - 19.2s: Encrypted file stream pulses across gap
+          const streamIn = clamp01(seg(t, 17.0, 17.25));
+          const streamOut = 1 - clamp01(seg(t, 19.0, 19.25));
+          const streamAlpha = t < 17.0 ? 0 : Math.min(streamIn, streamOut);
+          $('s4-bridge').style.opacity = streamAlpha.toFixed(4);
+          $('s4-arc-glow').style.strokeDashoffset = `${lerp(280, 0, clamp01(seg(t, 17.0, 17.45))).toFixed(1)}`;
+          for (let p = 0; p < 3; p++) {
+            const u = ((t - 17.0) * 1.15 + p * 0.33) % 1;
+            const pt = quadBezier({ x: 666, y: 245 }, { x: 765, y: 145 }, { x: 864, y: 210 }, clamp01(u));
+            const el = $('s4-pulse-' + p);
+            el.setAttribute('cx', pt.x.toFixed(1));
+            el.setAttribute('cy', pt.y.toFixed(1));
+            el.setAttribute('opacity', streamAlpha.toFixed(3));
+          }
+
+          // Android Notification Card (slides down 16.95s -> 17.3s, morphs at 19.2s)
+          const notifIn = easeOutCubic(seg(t, 16.95, 17.3));
+          $('s4-notif').style.opacity = notifIn.toFixed(4);
+          $('s4-notif').style.transform = `translateY(${lerp(-22, 0, notifIn).toFixed(2)}px)`;
+
+          if (t < 19.2) {
+            $('s4-notif-title').textContent = `Receiving Presentation_Q4.pdf (${pct}%)`;
+            $('s4-notif-sub').textContent = '62.5 MB · Direct Wi-Fi';
+            $('s4-notif-fill').style.width = `${pct}%`;
+            $('s4-notif-progress-wrap').style.display = 'block';
+            $('s4-notif-actions-recv').style.display = 'flex';
+            $('s4-notif-actions-done').style.display = 'none';
+          } else {
+            $('s4-notif-title').textContent = '✓ Presentation_Q4.pdf saved';
+            $('s4-notif-sub').textContent = 'Downloads/Clipper · 62.5 MB';
+            $('s4-notif-progress-wrap').style.display = 'none';
+            $('s4-notif-actions-recv').style.display = 'none';
+            $('s4-notif-actions-done').style.display = 'flex';
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // SCENE 5: 20.8 - 24.0s (Outro)
+        // -------------------------------------------------------------------
+        const a5 = sceneAlpha(t, 20.68, 24.0, 0.32, 0.0);
+        const s5 = $('scene-5');
+        s5.style.opacity = a5.toFixed(4);
+        if (a5 > 0) {
+          const iconIn = easeOutBack(seg(t, 20.72, 21.3));
+          const titleIn = easeOutCubic(seg(t, 20.88, 21.42));
+          const tagIn = easeOutCubic(seg(t, 21.05, 21.58));
+          const repoIn = easeOutCubic(seg(t, 21.45, 21.95));
+
+          $('s5-icon').style.transform = `scale(${lerp(0.75, 1, iconIn).toFixed(4)})`;
+          $('s5-icon').style.opacity = clamp01(iconIn).toFixed(4);
+
+          $('s5-title').style.opacity = titleIn.toFixed(4);
+          $('s5-title').style.transform = `translateY(${lerp(18, 0, titleIn).toFixed(2)}px)`;
+
+          $('s5-tagline').style.opacity = tagIn.toFixed(4);
+          $('s5-tagline').style.transform = `translateY(${lerp(14, 0, tagIn).toFixed(2)}px)`;
+
+          for (let i = 0; i < 3; i++) {
+            const p = easeOutCubic(seg(t, 21.18 + i * 0.12, 21.62 + i * 0.12));
+            const el = $('s5-pill-' + i);
+            el.style.opacity = p.toFixed(4);
+            el.style.transform = `translateY(${lerp(14, 0, p).toFixed(2)}px)`;
+          }
+
+          $('s5-repo').style.opacity = repoIn.toFixed(4);
+          $('s5-repo').style.transform = `translateY(${lerp(12, 0, repoIn).toFixed(2)}px)`;
+        }
+      };
+
+      // Initial preview frame
+      window.renderAt(0);
+    </script>
+  </body>
+</html>
