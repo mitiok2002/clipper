@@ -1,8 +1,8 @@
 [package]
 name = "clipper-app"
-version = "0.8.1"
+version = "0.9.0"
 description = "Cross-platform clipboard sharing over P2P network"
-authors = ["you"]
+authors = ["mitiok2002", "DecentPaste Contributors"]
 edition = "2021"
 license = "Apache-2.0"
 

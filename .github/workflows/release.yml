@@ -5,74 +5,96 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish assets for (e.g. v0.9.0; defaults to ref name)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
-  publish-tauri:
-    permissions:
-      contents: write
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve release tag and ensure draft release exists
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [[ -z "$TAG" ]]; then
+            echo "::error::Could not determine release tag"
+            exit 1
+          fi
+          if [[ "$TAG" != v* ]]; then
+            echo "::error::Release tag '$TAG' must start with 'v' (e.g. v0.9.0)"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "Clipper $TAG" --generate-notes
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: create-release
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
-          - platform: 'ubuntu-22.04'
-            args: ''
-          - platform: 'ubuntu-22.04-arm'
-            args: ''
-          - platform: 'windows-latest'
-            args: ''
-          - platform: 'windows-latest'
-            args: '--target aarch64-pc-windows-msvc'
-            rust_targets: 'aarch64-pc-windows-msvc'
-    runs-on: ${{ matrix.platform }}
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          node-version: '20'
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          # Additional targets for cross-compilation (macOS universal, Windows ARM64)
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.rust_targets || '' }}
+          targets: ${{ matrix.target }}
 
-      - name: Install dependencies (Ubuntu only)
-        if: startsWith(matrix.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: Install Apple certificate (macOS)
-        if: matrix.platform == 'macos-latest'
+      - name: Install Apple certificate (optional)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          # Skip if no certificate is configured
           if [ -z "$APPLE_CERTIFICATE" ]; then
             echo "No Apple certificate configured, skipping code signing"
             exit 0
           fi
-          echo $APPLE_CERTIFICATE | base64 --decode > certificate.p12
+          echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
+          trap 'rm -f certificate.p12' EXIT
           security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
           security default-keychain -s build.keychain
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          # Prevent keychain from auto-locking (default is 5 mins - build takes longer)
           security set-keychain-settings build.keychain
-          # Add to search list so codesign can find it
           security list-keychains -d user -s build.keychain
           security import certificate.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
-          # Verify the identity is available
           security find-identity -v -p codesigning build.keychain
-          rm certificate.p12
 
       - name: Build plugin JS bindings
         run: |
@@ -82,27 +104,181 @@ jobs:
           yarn --cwd clipper-app/tauri-plugin-clipper-secret build
 
       - name: Install frontend dependencies
-        working-directory: clipper-app
-        run: yarn install
+        run: yarn --cwd clipper-app install
 
-      - name: Build and Release
-        uses: tauri-apps/tauri-action@v0.6
+      - name: Build macOS bundle
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Tauri updater signing (required for auto-updates)
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS code signing & notarization (optional)
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: yarn --cwd clipper-app tauri build --target ${{ matrix.target }}
+
+      - name: Upload macOS release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          DMGS=(target/"$TARGET"/release/bundle/dmg/*.dmg)
+          if [ ${#DMGS[@]} -eq 0 ]; then
+            echo "::error::No .dmg artifacts found under target/$TARGET/release/bundle/dmg/"
+            exit 1
+          fi
+          for DMG in "${DMGS[@]}"; do
+            echo "Uploading $DMG"
+            gh release upload "$TAG" "$DMG" --clobber
+          done
+
+  build-windows:
+    needs: create-release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
         with:
-          projectPath: clipper-app
-          tagName: v__VERSION__
-          releaseName: 'Clipper v__VERSION__'
-          releaseBody: 'See the assets to download and install this version.'
-          releaseDraft: true
-          prerelease: true
-          generateReleaseNotes: true
-          args: ${{ matrix.args }}
+          ref: ${{ needs.create-release.outputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build plugin JS bindings
+        run: |
+          yarn --cwd clipper-app/tauri-plugin-clipper-share install
+          yarn --cwd clipper-app/tauri-plugin-clipper-share build
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret install
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret build
+
+      - name: Install frontend dependencies
+        run: yarn --cwd clipper-app install
+
+      - name: Build Windows bundle
+        run: yarn --cwd clipper-app tauri build
+
+      - name: Upload Windows release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          $files = @()
+          if (Test-Path 'target/release/bundle/nsis') {
+            $files += Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File
+          }
+          if (Test-Path 'target/release/bundle/msi') {
+            $files += Get-ChildItem -Path 'target/release/bundle/msi' -Filter '*.msi' -File
+          }
+          if ($files.Count -eq 0) {
+            Write-Error 'No Windows installer artifacts (.exe or .msi) found'
+            exit 1
+          }
+          $files | ForEach-Object {
+            Write-Host "Uploading $($_.FullName)"
+            gh release upload $env:TAG $_.FullName --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+  build-android:
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;27.3.13750724" "build-tools;36.0.0" "platforms;android-36"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+
+      - name: Build plugin JS bindings
+        run: |
+          yarn --cwd clipper-app/tauri-plugin-clipper-share install
+          yarn --cwd clipper-app/tauri-plugin-clipper-share build
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret install
+          yarn --cwd clipper-app/tauri-plugin-clipper-secret build
+
+      - name: Install frontend dependencies
+        run: yarn --cwd clipper-app install
+
+      - name: Build Android APK
+        run: yarn --cwd clipper-app tauri android build --apk --target aarch64
+
+      - name: Sign Android APK
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing required Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD)"
+            exit 1
+          fi
+
+          APK_IN=$(find clipper-app/src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -n 1 || true)
+          if [ -z "$APK_IN" ]; then
+            echo "::error::Unsigned release APK not found under clipper-app/src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
+
+          mkdir -p dist-android
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/clipper-release.keystore
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -p -f 4 "$APK_IN" "/tmp/aligned.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks /tmp/clipper-release.keystore \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+            --out "dist-android/Clipper_${VERSION}_android-arm64.apk" \
+            "/tmp/aligned.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "dist-android/Clipper_${VERSION}_android-arm64.apk"
+
+      - name: Clean up temporary Android signing files
+        if: always()
+        run: rm -f /tmp/clipper-release.keystore /tmp/aligned.apk
+
+      - name: Upload Android release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          gh release upload "$TAG" "dist-android/Clipper_${VERSION}_android-arm64.apk" --clobber
