@@ -70,11 +70,17 @@ class ClipperAccessibilityService : AccessibilityService() {
         }
         if (!isCopy) return
 
+        val fromClick = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
         val now = SystemClock.elapsedRealtime()
+        if (!fromClick && ClipperSyncService.isRecentSelfClipboardWrite(now)) return
+
         if (now - lastTrigger < 800) return
         lastTrigger = now
         // Give the source app time to finish writing the clipboard.
-        handler.postDelayed({ startActivity(ClipboardReadActivity.intent(this)) }, 250)
+        handler.postDelayed({
+            if (!fromClick && ClipperSyncService.isRecentSelfClipboardWrite()) return@postDelayed
+            startActivity(ClipboardReadActivity.intent(this))
+        }, 250)
     }
 
     override fun onInterrupt() {}

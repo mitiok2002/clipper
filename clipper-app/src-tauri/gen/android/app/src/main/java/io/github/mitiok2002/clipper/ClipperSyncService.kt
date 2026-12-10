@@ -71,11 +71,24 @@ class ClipperSyncService : Service() {
         private const val FILES_CHANNEL_ID = "clipper_files"
         private const val TRANSFER_CHANNEL_ID = "clipper_transfer"
         private const val TRANSFER_NOTIFY_MIN_BYTES = 1L * 1024 * 1024
+        private const val SELF_CLIPBOARD_SUPPRESS_MS = 2000L
         private const val PREFS = "clipper"
         private const val PREF_ENABLED = "background_sync"
 
         @Volatile
         private var instance: ClipperSyncService? = null
+
+        @Volatile
+        private var lastSelfClipboardWriteAt: Long = 0L
+
+        /** Marks a clipboard change initiated by Clipper so the accessibility service ignores SystemUI's overlay. */
+        fun noteSelfClipboardWrite() {
+            lastSelfClipboardWriteAt = SystemClock.elapsedRealtime()
+        }
+
+        /** True right after Clipper wrote or cleared the clipboard, while SystemUI's clipboard overlay fires. */
+        fun isRecentSelfClipboardWrite(now: Long = SystemClock.elapsedRealtime()): Boolean =
+            lastSelfClipboardWriteAt != 0L && now - lastSelfClipboardWriteAt in 0L..SELF_CLIPBOARD_SUPPRESS_MS
 
         fun isEnabled(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_ENABLED, true)
@@ -365,7 +378,11 @@ class ClipperSyncService : Service() {
             "write" -> {
                 val text = msg.optString("text")
                 lastText = text
-                mainHandler.post { clipboard.setPrimaryClip(ClipData.newPlainText("Clipper", text)) }
+                noteSelfClipboardWrite()
+                mainHandler.post {
+                    noteSelfClipboardWrite()
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Clipper", text))
+                }
             }
             "notice" -> {
                 val text = msg.optString("text")
@@ -413,7 +430,9 @@ class ClipperSyncService : Service() {
                 lastImageHash = sha256(file.readBytes())
                 lastText = null
                 val uri = FileProvider.getUriForFile(this, fileProviderAuthority(this), file)
+                noteSelfClipboardWrite()
                 mainHandler.post {
+                    noteSelfClipboardWrite()
                     clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Clipper image", uri))
                 }
             }
@@ -448,7 +467,9 @@ class ClipperSyncService : Service() {
             "clear" -> {
                 lastText = null
                 lastImageHash = null
+                noteSelfClipboardWrite()
                 mainHandler.post {
+                    noteSelfClipboardWrite()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) clipboard.clearPrimaryClip()
                     else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
                 }
