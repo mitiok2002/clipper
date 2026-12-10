@@ -48,10 +48,10 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 
 ### Features
 
-- **Real-time text & image sync:** Synchronize copied text and images up to **12 MB** across paired devices with configurable compression presets.
+- **Local Wi-Fi real-time sync:** Synchronize copied text and images (up to **12 MB**, with configurable compression presets) directly between paired devices connected to the **same local Wi-Fi network** — no cloud servers or internet required.
 - **Two-way screenshot & image sync:** New Android screenshots automatically sync to paired **macOS** and **Windows** devices (`Clipboard` for instant `⌘V` / `Ctrl+V`, `As file`, or `Clipboard & file`) — and screenshots copied to the clipboard on macOS or Windows sync right back to Android and other paired devices.
 - **Encrypted chunked file transfers:** Send files between paired devices with live progress tracking, cancel support, and native OS folder pickers for saving downloads.
-- **24-hour offline history buffer:** Buffers up to **20** recent entries for offline peers and delivers them on reconnect (items older than 5 minutes are placed in **History** without overwriting your active OS clipboard).
+- **24-hour offline history buffer:** When paired devices have no direct Wi-Fi connection (for example, when you step out with your phone or a computer is asleep), Clipper queues up to **20** recent copies for 24 hours and delivers them automatically once back on the same Wi-Fi network (items older than 5 minutes are added to **History** without overwriting your active OS clipboard).
 - **Desktop tray & global shortcut:** Lives cleanly in the **macOS Menu Bar** (without a Dock icon) and the **Windows System Tray**, offering `Send File…`, `Open Downloads Folder`, device status, a 5-item `Recent` submenu, `Settings…`, `Quit`, and a configurable global shortcut (`⌘⇧D` on macOS / `Ctrl+Shift+D` on Windows).
 - **Windows desktop support:** Full clipboard image sync, native Windows file and folder dialogs, system tray transfer progress tooltip, and **Windows Hello** unlock.
 - **Themes & localization:** Switch between **Light**, **Dark**, and **System** themes and **English** / **Russian** (`EN` / `RU`) UI languages.
@@ -178,10 +178,10 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 ### Основные возможности
 
-- **Синхронизация текста и изображений в реальном времени:** передача текста и картинок до **12 МБ** с настраиваемыми пресетами сжатия.
+- **Синхронизация в реальном времени по локальной Wi-Fi сети:** мгновенная передача скопированного текста и изображений (до **12 МБ**, с настраиваемым сжатием) напрямую между связанными устройствами, когда они находятся в **одной локальной Wi-Fi сети** — без облачных серверов и интернета.
 - **Двусторонняя синхронизация скриншотов и изображений:** новые скриншоты с Android автоматически отправляются на связанные устройства **macOS** и **Windows** (`В буфер` для мгновенного `⌘V` / `Ctrl+V`, `Как файл` или `В буфер и файлом`), а скриншоты, скопированные в буфер обмена на компьютере, так же мгновенно прилетают на Android и другие устройства.
 - **Зашифрованная передача файлов чанками:** отправка файлов с отображением прогресса в реальном времени, кнопкой отмены и выбором папки загрузки через системный диалог ОС.
-- **Офлайн-буфер истории на 24 часа:** до **20** последних записей сохраняются для временно отключённых устройств и доставляются после переподключения (записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
+- **Офлайн-буфер истории на 24 часа:** если между устройствами временно нет прямой Wi-Fi связи (например, вы вышли с телефоном из дома или компьютер был выключен), Clipper сохраняет до **20** последних записей на 24 часа и автоматически доставляет их после возвращения в общую Wi-Fi сеть (записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
 - **Системный трей и горячая клавиша на компьютере:** приложение работает в **Menu Bar на macOS** (без иконки в Dock) и в **системном трее Windows** с быстрым меню (`Отправить файл…`, `Открыть папку загрузки`, статус устройств, подменю `Недавнее` на 5 записей, `Настройки…`, `Выход`) и настраиваемой глобальной клавишей (`⌘⇧D` на macOS / `Ctrl+Shift+D` на Windows).
 - **Поддержка Windows:** синхронизация изображений в буфере обмена, системные диалоги выбора файлов и папок, подсказка прогресса передачи в системном трее и разблокировка через **Windows Hello**.
 - **Темы и языки интерфейса:** **Светлая**, **Тёмная** и **Системная** темы, а также полная локализация на **русский** и **английский** языки (`RU` / `EN`).
