@@ -9,6 +9,7 @@ import type {
   DeviceInfo,
   DiscoveredPeer,
   HistoryImagePreview,
+  InstallUpdateResult,
   NetworkStatus,
   PairedPeer,
   PairingSession,
@@ -16,6 +17,7 @@ import type {
   ScreenLockMode,
   SecretStorageStatus,
   TransferProgress,
+  UpdateInfo,
   VaultStatus,
 } from './types';
 
@@ -388,4 +390,13 @@ export async function openAccessibilitySettings(): Promise<void> {
 
 export async function openAppInfoSettings(): Promise<void> {
   return invoke('open_app_info_settings');
+}
+
+// App updates
+export async function checkForUpdate(): Promise<UpdateInfo | null> {
+  return invoke('check_for_update');
+}
+
+export async function installUpdate(): Promise<InstallUpdateResult> {
+  return invoke('install_update');
 }

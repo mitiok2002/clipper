@@ -12,6 +12,7 @@ import type {
   PairingRequestPayload,
   PeerNameUpdatedPayload,
   TransferProgress,
+  UpdateProgressPayload,
   VaultStatus,
 } from './types';
 
@@ -63,6 +64,7 @@ interface EventListeners {
   fileReceived: EventHandler<FileReceivedPayload>[];
   fileOffer: EventHandler<FileOfferPayload>[];
   transferProgress: EventHandler<TransferProgress>[];
+  updateProgress: EventHandler<UpdateProgressPayload>[];
 }
 
 class EventManager {
@@ -87,6 +89,7 @@ class EventManager {
     fileReceived: [],
     fileOffer: [],
     transferProgress: [],
+    updateProgress: [],
   };
 
   private unlistenFns: UnlistenFn[] = [];
@@ -153,6 +156,9 @@ class EventManager {
       listen<TransferProgress>('transfer-progress', (e) => {
         this.listeners.transferProgress.forEach((fn) => fn(e.payload));
       }),
+      listen<UpdateProgressPayload>('update-progress', (e) => {
+        this.listeners.updateProgress.forEach((fn) => fn(e.payload));
+      }),
     ]);
   }
 
@@ -170,9 +176,17 @@ class EventManager {
       }
     };
   }
+
+  onUpdateProgress(handler: EventHandler<UpdateProgressPayload>): () => void {
+    return this.on('updateProgress', handler);
+  }
 }
 
 export const eventManager = new EventManager();
+
+export function onUpdateProgress(handler: EventHandler<UpdateProgressPayload>): () => void {
+  return eventManager.onUpdateProgress(handler);
+}
 
 export function onNavigate(callback: (view: string) => void): Promise<UnlistenFn> {
   return listen<string>('navigate', (e) => callback(e.payload));

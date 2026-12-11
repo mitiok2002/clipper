@@ -14,6 +14,7 @@ mod transfer;
 #[cfg(target_os = "android")]
 mod headless;
 mod tray;
+mod updater;
 pub mod vault;
 #[cfg(target_os = "windows")]
 mod windows_dialogs;
@@ -65,10 +66,12 @@ pub fn run() {
         .plugin(tauri_plugin_clipper_share::init());
 
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        // Opening the app again shows the window of the one already running.
-        show_main_window(app);
-    }));
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Opening the app again shows the window of the one already running.
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     // Secure secret storage plugin (biometric on mobile, keyring on desktop)
     let builder = builder.plugin(tauri_plugin_clipper_secret::init());
@@ -214,6 +217,9 @@ pub fn run() {
             commands::get_accessibility_status,
             commands::open_accessibility_settings,
             commands::open_app_info_settings,
+            // In-app updates
+            commands::check_for_update,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

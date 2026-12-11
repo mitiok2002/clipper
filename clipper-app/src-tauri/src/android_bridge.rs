@@ -135,6 +135,47 @@ enum Message {
         total: u64,
         status: String,
     },
+    /// Ask the service to fetch an HTTPS update manifest (latest.json).
+    #[serde(rename = "checkupdate")]
+    CheckUpdate { url: String },
+    /// Result of fetching the update manifest.
+    #[serde(rename = "updateresult")]
+    UpdateResult {
+        ok: bool,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Ask the service to download, verify SHA-256, and install an APK update.
+    #[serde(rename = "installupdate")]
+    InstallUpdate {
+        url: String,
+        sha256: String,
+        version: String,
+    },
+    /// Progress update emitted by UpdateInstaller.kt during APK download/verify/install.
+    #[serde(rename = "updateprogress")]
+    UpdateProgress {
+        phase: String,
+        #[serde(rename = "downloadedBytes")]
+        downloaded_bytes: u64,
+        #[serde(default, rename = "totalBytes")]
+        total_bytes: Option<u64>,
+    },
+    /// Result of downloading/launching the APK update installer.
+    #[serde(rename = "updateinstallresult")]
+    UpdateInstallResult {
+        ok: bool,
+        #[serde(default)]
+        started: bool,
+        #[serde(default, rename = "needsInstallPermission")]
+        needs_install_permission: bool,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
 }
 
 /// Real Downloads relative path reported by ClipperSyncService on connect.
@@ -245,6 +286,15 @@ static ACCESSIBILITY_SIDELOADED: AtomicBool = AtomicBool::new(false);
 static BIOMETRIC_AUTH: Mutex<Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>> =
     Mutex::new(None);
 
+/// Pending oneshot waiting for Android HTTPS manifest fetch.
+static UPDATE_CHECK: Mutex<Option<tokio::sync::oneshot::Sender<std::result::Result<String, String>>>> =
+    Mutex::new(None);
+
+/// Pending oneshot waiting for Android APK download + installer launch.
+static UPDATE_INSTALL: Mutex<
+    Option<tokio::sync::oneshot::Sender<std::result::Result<crate::updater::InstallUpdateResult, String>>>,
+> = Mutex::new(None);
+
 pub fn is_biometric_available() -> bool {
     BIOMETRIC_AVAILABLE.load(Ordering::SeqCst)
 }
@@ -262,6 +312,63 @@ pub fn open_accessibility_settings() -> bool {
 
 pub fn open_app_info() -> bool {
     send(Message::OpenAppInfo)
+}
+
+pub async fn fetch_update_manifest(url: &str) -> std::result::Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut guard = UPDATE_CHECK.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            let _ = prev.send(Err("Superseded by a newer update check".to_string()));
+        }
+        *guard = Some(tx);
+    }
+    if !send(Message::CheckUpdate {
+        url: url.to_string(),
+    }) {
+        *UPDATE_CHECK.lock().unwrap() = None;
+        return Err("Sync service is not connected".to_string());
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(25), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err("Update check was cancelled".to_string()),
+        Err(_) => {
+            *UPDATE_CHECK.lock().unwrap() = None;
+            Err("Timed out checking for updates".to_string())
+        }
+    }
+}
+
+pub async fn install_android_update(
+    _app: &tauri::AppHandle,
+    url: &str,
+    sha256: &str,
+    version: &str,
+) -> std::result::Result<crate::updater::InstallUpdateResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut guard = UPDATE_INSTALL.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            let _ = prev.send(Err("Superseded by a newer update installation".to_string()));
+        }
+        *guard = Some(tx);
+    }
+    if !send(Message::InstallUpdate {
+        url: url.to_string(),
+        sha256: sha256.to_string(),
+        version: version.to_string(),
+    }) {
+        *UPDATE_INSTALL.lock().unwrap() = None;
+        return Err("Sync service is not connected".to_string());
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(600), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err("Update installation was cancelled".to_string()),
+        Err(_) => {
+            *UPDATE_INSTALL.lock().unwrap() = None;
+            Err("Timed out downloading update".to_string())
+        }
+    }
 }
 
 pub async fn authenticate_biometric(reason: &str) -> std::result::Result<(), String> {
@@ -514,6 +621,12 @@ pub async fn start(
             if let Some(tx) = BIOMETRIC_AUTH.lock().unwrap().take() {
                 let _ = tx.send(Err("Sync service disconnected".to_string()));
             }
+            if let Some(tx) = UPDATE_CHECK.lock().unwrap().take() {
+                let _ = tx.send(Err("Sync service disconnected".to_string()));
+            }
+            if let Some(tx) = UPDATE_INSTALL.lock().unwrap().take() {
+                let _ = tx.send(Err("Sync service disconnected".to_string()));
+            }
             info!("Android sync service disconnected");
         }
     });
@@ -589,6 +702,53 @@ async fn handle_incoming(
                     Ok(())
                 } else {
                     Err(error.unwrap_or_else(|| "Biometric authentication failed".to_string()))
+                };
+                let _ = tx.send(res);
+            }
+            return;
+        }
+        Ok(Message::UpdateResult { ok, body, error }) => {
+            if let Some(tx) = UPDATE_CHECK.lock().unwrap().take() {
+                let res = if ok {
+                    body.ok_or_else(|| "Empty update manifest response".to_string())
+                } else {
+                    Err(error.unwrap_or_else(|| "Failed to fetch update manifest".to_string()))
+                };
+                let _ = tx.send(res);
+            }
+            return;
+        }
+        Ok(Message::UpdateProgress {
+            phase,
+            downloaded_bytes,
+            total_bytes,
+        }) => {
+            crate::sync_core::emit(
+                "update-progress",
+                crate::updater::UpdateProgressPayload {
+                    phase,
+                    downloaded_bytes,
+                    total_bytes,
+                },
+            );
+            return;
+        }
+        Ok(Message::UpdateInstallResult {
+            ok,
+            started,
+            needs_install_permission,
+            message,
+            error,
+        }) => {
+            if let Some(tx) = UPDATE_INSTALL.lock().unwrap().take() {
+                let res = if ok {
+                    Ok(crate::updater::InstallUpdateResult {
+                        started,
+                        needs_install_permission,
+                        message,
+                    })
+                } else {
+                    Err(error.unwrap_or_else(|| "Failed to install update".to_string()))
                 };
                 let _ = tx.send(res);
             }

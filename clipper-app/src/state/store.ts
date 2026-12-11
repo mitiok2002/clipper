@@ -15,6 +15,26 @@ import type {
 
 export type View = 'dashboard' | 'peers' | 'settings';
 export type OnboardingStep = 'device-name' | 'auth-choice' | 'pin-setup' | null;
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'upToDate'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'permissionRequired'
+  | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  availableVersion: string | null;
+  notes: string | null;
+  pubDate: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  error: string | null;
+  dismissedVersion: string | null;
+}
 
 export interface Toast {
   id: string;
@@ -82,6 +102,9 @@ export interface AppState {
 
   // Active file transfers
   transfers: TransferProgress[];
+
+  // In-app updates
+  updateState: UpdateState;
 }
 
 type StateListener<K extends keyof AppState> = (value: AppState[K]) => void;
@@ -158,6 +181,17 @@ class Store {
       },
       // Active file transfers
       transfers: [],
+      // In-app updates
+      updateState: {
+        status: 'idle',
+        availableVersion: null,
+        notes: null,
+        pubDate: null,
+        downloadedBytes: 0,
+        totalBytes: null,
+        error: null,
+        dismissedVersion: null,
+      },
     };
   }
 
