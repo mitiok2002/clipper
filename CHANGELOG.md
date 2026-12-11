@@ -2,7 +2,15 @@
 
 All notable changes to **Clipper** are documented in this file.
 
-## [0.9.1]
+## [0.9.2] - 2026-12-11
+
+### Added
+
+- **In-App Updates (macOS, Windows, Android):** Built-in update checker and installer powered by signed Tauri updater artifacts (`tauri-plugin-updater`) on desktop and SHA-256 verified 1-tap APK installation on Android, with silent periodic checks, Settings manual check, Dashboard banner, tray menu entry, and live download progress.
+- **Encrypted History Image Persistence:** Optional **Save images in history** setting (`Settings → Clipboard`) stores full-resolution history images individually encrypted with AES-256-GCM on disk (`history_images/`) strictly bounded by `History limit`, automatically pruning images when older entries age out, limit decreases, history is cleared, or the toggle is turned off.
+- **Automated Updater Manifest Pipeline:** GitHub Actions release workflow now signs desktop updater bundles, publishes Android APK SHA-256 checksums, and automatically builds `latest.json` from `CHANGELOG.md`.
+
+## [0.9.1] - 2026-12-10
 
 ### Added
 
@@ -10,7 +18,7 @@ All notable changes to **Clipper** are documented in this file.
 - **Click-to-Preview Lightbox:** Clicking any image thumbnail opens a clean preview modal (loading full resolution from memory when cached, with a **Copy** button, `Esc`/backdrop dismiss, and auto-close on lock or privacy hide).
 - **Larger In-Memory Image Cache:** Increased cached full-resolution history images from 5 to 10 for re-copying and full-resolution previews.
 
-## [0.9.0]
+## [0.9.0] - 2026-12-10
 
 First public release of **Clipper**, a fork of [DecentPaste](https://github.com/decentpaste/decentpaste) v0.8.1 built with Tauri v2 and libp2p.
 
@@ -25,3 +33,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Windows Desktop Support:** Clipboard image sync, native Windows file/folder dialogs, polished system tray integration, and Windows Hello unlock.
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
+
+[0.9.2]: https://github.com/mitiok2002/clipper/compare/v0.9.1...v0.9.2
+[0.9.1]: https://github.com/mitiok2002/clipper/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/mitiok2002/clipper/releases/tag/v0.9.0

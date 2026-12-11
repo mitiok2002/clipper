@@ -56,6 +56,8 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 - **Windows desktop support:** Full clipboard image sync, native Windows file and folder dialogs, system tray transfer progress tooltip, and **Windows Hello** unlock.
 - **Themes & localization:** Switch between **Light**, **Dark**, and **System** themes and **English** / **Russian** (`EN` / `RU`) UI languages.
 - **Screen lock without vault reset:** Protect the app with a **PIN**, **Touch ID** (macOS), **Biometrics** (Android), or **Windows Hello** (Windows) without resetting your encrypted vault, plus optional password-manager secret skipping.
+- **History image previews & encrypted disk cache:** Inline `56×56` thumbnails with click-to-preview lightbox modal, plus an optional **Save images in history** toggle to keep full-resolution images encrypted on disk within your history limit.
+- **In-app updates:** Automatic update checks and in-app installation on **macOS**, **Windows** (signed Tauri updater), and **Android** (SHA-256 verified 1-tap APK installer) without leaving the app.
 
 ### Quick Install & First Setup
 
@@ -186,6 +188,8 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 - **Поддержка Windows:** синхронизация изображений в буфере обмена, системные диалоги выбора файлов и папок, подсказка прогресса передачи в системном трее и разблокировка через **Windows Hello**.
 - **Темы и языки интерфейса:** **Светлая**, **Тёмная** и **Системная** темы, а также полная локализация на **русский** и **английский** языки (`RU` / `EN`).
 - **Блокировка экрана без сброса хранилища:** защита приложения **PIN-кодом**, **Touch ID** (macOS), **биометрией** (Android) или **Windows Hello** (Windows) без пересоздания зашифрованного хранилища, плюс пропуск секретов из менеджеров паролей.
+- **Превью и шифрованное хранение изображений в истории:** миниатюры `56×56` с просмотром в полном размере по клику и опциональный переключатель **«Сохранять изображения в истории»** для шифрованного хранения оригиналов на диске в пределах лимита истории.
+- **Обновление внутри приложения:** автоматическая проверка и установка новых версий прямо в приложении на **macOS**, **Windows** (подписанный Tauri updater) и **Android** (установка APK в 1 тап с проверкой SHA-256).
 
 ### Быстрая установка и первая настройка
 
