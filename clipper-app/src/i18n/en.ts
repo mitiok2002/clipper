@@ -337,6 +337,22 @@ export const en = {
   'toast.loadPartialFailed': 'Failed to load some data',
   'toast.loadDataFailed': 'Failed to load app data',
   'toast.windowAutoLocked': 'Window locked. Sync keeps running',
+
+  // App updates
+  'update.checkButton': 'Check for updates',
+  'update.checking': 'Checking…',
+  'update.upToDate': 'You are up to date',
+  'update.availableTitle': 'Update available: v{version}',
+  'update.installButton': 'Update',
+  'update.retryInstallButton': 'Install',
+  'update.downloading': 'Downloading… {percent}%',
+  'update.downloadingUnknown': 'Downloading… {size}',
+  'update.verifying': 'Verifying…',
+  'update.installing': 'Installing…',
+  'update.permissionHint': 'Allow installing apps from Clipper in system settings, then tap Install.',
+  'update.checkFailed': 'Could not check for updates: {error}',
+  'update.installFailed': 'Update failed: {error}',
+  'update.dismiss': 'Dismiss',
 } as const;
 
 export type TranslationKey = keyof typeof en;

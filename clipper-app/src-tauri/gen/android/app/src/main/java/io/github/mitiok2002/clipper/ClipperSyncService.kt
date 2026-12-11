@@ -224,6 +224,7 @@ class ClipperSyncService : Service() {
         }
 
         running = true
+        UpdateInstaller.cleanupStaleUpdates(this)
         startRustCore()
         Thread(::bridgeLoop, "clipper-bridge").start()
         watchNetworks()
@@ -473,6 +474,67 @@ class ClipperSyncService : Service() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) clipboard.clearPrimaryClip()
                     else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
                 }
+            }
+            "checkupdate" -> {
+                val url = msg.optString("url")
+                Thread({
+                    try {
+                        val body = UpdateInstaller.fetchManifest(url)
+                        sendJson(
+                            JSONObject()
+                                .put("t", "updateresult")
+                                .put("ok", true)
+                                .put("body", body),
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to fetch update manifest", e)
+                        sendJson(
+                            JSONObject()
+                                .put("t", "updateresult")
+                                .put("ok", false)
+                                .put("error", e.message ?: "Failed to check for updates"),
+                        )
+                    }
+                }, "clipper-update-check").start()
+            }
+            "installupdate" -> {
+                val url = msg.optString("url")
+                val sha256 = msg.optString("sha256")
+                val version = msg.optString("version")
+                Thread({
+                    try {
+                        val res = UpdateInstaller.downloadAndInstall(
+                            this,
+                            url,
+                            sha256,
+                            version,
+                        ) { phase, downloadedBytes, totalBytes ->
+                            val progress = JSONObject()
+                                .put("t", "updateprogress")
+                                .put("phase", phase)
+                                .put("downloadedBytes", downloadedBytes)
+                            if (totalBytes != null) progress.put("totalBytes", totalBytes)
+                            sendJson(progress)
+                        }
+                        val reply = JSONObject()
+                            .put("t", "updateinstallresult")
+                            .put("ok", true)
+                            .put("started", res.started)
+                            .put("needsInstallPermission", res.needsInstallPermission)
+                        if (res.message != null) reply.put("message", res.message)
+                        sendJson(reply)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to install update", e)
+                        sendJson(
+                            JSONObject()
+                                .put("t", "updateinstallresult")
+                                .put("ok", false)
+                                .put("started", false)
+                                .put("needsInstallPermission", false)
+                                .put("error", e.message ?: "Failed to install update"),
+                        )
+                    }
+                }, "clipper-update-install").start()
             }
         }
     }

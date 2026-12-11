@@ -43,6 +43,7 @@ mod desktop {
         vault_unlocked: bool,
         recent_entries: Vec<RecentEntry>,
         active_transfers: Vec<crate::transfer::TransferProgress>,
+        available_update_version: Option<String>,
     }
 
     pub fn resolve_is_ru(language: &str) -> bool {
@@ -125,6 +126,14 @@ mod desktop {
             "Настройки…"
         } else {
             "Settings…"
+        }
+    }
+
+    fn update_available_label(is_ru: bool, version: &str) -> String {
+        if is_ru {
+            format!("Обновить до v{}…", version)
+        } else {
+            format!("Update to v{}…", version)
         }
     }
 
@@ -348,6 +357,7 @@ mod desktop {
         };
 
         let active_transfers = crate::transfer::active_transfers();
+        let available_update_version = crate::updater::available_version();
 
         TraySnapshot {
             language,
@@ -357,6 +367,7 @@ mod desktop {
             vault_unlocked,
             recent_entries,
             active_transfers,
+            available_update_version,
         }
     }
 
@@ -445,6 +456,19 @@ mod desktop {
             Submenu::with_items(app, recent_menu_label(is_ru), true, &recent_refs)?;
 
         let sep3 = PredefinedMenuItem::separator(app)?;
+        let update_item = snapshot
+            .available_update_version
+            .as_deref()
+            .map(|ver| {
+                MenuItem::with_id(
+                    app,
+                    "update_available",
+                    update_available_label(is_ru, ver),
+                    true,
+                    None::<&str>,
+                )
+            })
+            .transpose()?;
         let settings_item =
             MenuItem::with_id(app, "open_settings", settings_label(is_ru), true, None::<&str>)?;
         let quit_item = MenuItem::with_id(app, "quit", quit_label(is_ru), true, None::<&str>)?;
@@ -472,14 +496,11 @@ mod desktop {
         for item in &transfer_items {
             menu_items.push(item);
         }
-        menu_items.extend_from_slice(&[
-            &sync_item,
-            &sep2,
-            &recent_submenu,
-            &sep3,
-            &settings_item,
-            &quit_item,
-        ]);
+        menu_items.extend_from_slice(&[&sync_item, &sep2, &recent_submenu, &sep3]);
+        if let Some(ref item) = update_item {
+            menu_items.push(item);
+        }
+        menu_items.extend_from_slice(&[&settings_item, &quit_item]);
 
         let menu = Menu::with_items(app, &menu_items)?;
 
@@ -524,7 +545,7 @@ mod desktop {
         }
     }
 
-    fn refresh_tray(app: &tauri::AppHandle) {
+    pub fn refresh_tray(app: &tauri::AppHandle) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let snapshot = collect_tray_snapshot(&app).await;
@@ -813,7 +834,7 @@ mod desktop {
                             info!("Clipboard sync toggled to: {}", new_state);
                         });
                     }
-                    "open_settings" => {
+                    "update_available" | "open_settings" => {
                         crate::show_main_window(app);
                         let _ = app.emit("navigate", "settings");
                     }
@@ -1053,7 +1074,7 @@ mod desktop {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use desktop::{on_transfer_progress, refresh_tray_global, setup_tray};
+pub use desktop::{on_transfer_progress, refresh_tray, refresh_tray_global, setup_tray};
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn refresh_tray_global() {}

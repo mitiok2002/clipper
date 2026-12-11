@@ -22,6 +22,10 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
       - name: Resolve release tag and ensure draft release exists
         id: resolve
         env:
@@ -42,7 +46,30 @@ jobs:
           VERSION="${TAG#v}"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "Clipper $TAG" --generate-notes
+            NOTES_FILE=$(mktemp)
+            trap 'rm -f "$NOTES_FILE"' EXIT
+            if [[ -f CHANGELOG.md ]]; then
+              awk -v prefix="## [${VERSION}]" '
+                index($0, prefix) == 1 && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) ~ /[[:space:]]/) {
+                  found = 1; next
+                }
+                found && index($0, "## [") == 1 { exit }
+                found {
+                  lines[++n] = $0
+                }
+                END {
+                  start = 1
+                  while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
+                  end = n
+                  while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+                  for (i = start; i <= end; i++) print lines[i]
+                }
+              ' CHANGELOG.md > "$NOTES_FILE"
+            fi
+            if [[ ! -s "$NOTES_FILE" ]]; then
+              printf 'Clipper %s\n' "$TAG" > "$NOTES_FILE"
+            fi
+            gh release create "$TAG" --draft --title "Clipper $TAG" --notes-file "$NOTES_FILE"
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -112,18 +139,25 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
             export APPLE_SIGNING_IDENTITY="-"
             unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
-          yarn --cwd clipper-app tauri build --target ${{ matrix.target }}
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            yarn --cwd clipper-app tauri build --target ${{ matrix.target }} --config src-tauri/tauri.updater.conf.json
+          else
+            yarn --cwd clipper-app tauri build --target ${{ matrix.target }}
+          fi
 
       - name: Upload macOS release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.create-release.outputs.tag }}
+          VERSION: ${{ needs.create-release.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -137,6 +171,35 @@ jobs:
             echo "Uploading $DMG"
             gh release upload "$TAG" "$DMG" --clobber
           done
+
+          case "$TARGET" in
+            aarch64-apple-darwin) ARCH="aarch64" ;;
+            x86_64-apple-darwin) ARCH="x64" ;;
+            *)
+              echo "::error::Unsupported macOS target '$TARGET'"
+              exit 1
+              ;;
+          esac
+
+          TARBALLS=(target/"$TARGET"/release/bundle/macos/*.app.tar.gz)
+          if [ ${#TARBALLS[@]} -gt 0 ]; then
+            TARBALL="${TARBALLS[0]}"
+            SIG="${TARBALL}.sig"
+            if [ ! -f "$SIG" ]; then
+              echo "::error::Missing updater signature '$SIG' for '$TARBALL'"
+              exit 1
+            fi
+            OUT_TAR="target/$TARGET/release/bundle/macos/Clipper_${VERSION}_${ARCH}.app.tar.gz"
+            OUT_SIG="${OUT_TAR}.sig"
+            if [ "$TARBALL" != "$OUT_TAR" ]; then
+              cp -f "$TARBALL" "$OUT_TAR"
+              cp -f "$SIG" "$OUT_SIG"
+            fi
+            echo "Uploading $OUT_TAR and $OUT_SIG"
+            gh release upload "$TAG" "$OUT_TAR" "$OUT_SIG" --clobber
+          else
+            echo "No .app.tar.gz updater bundle found (TAURI_SIGNING_PRIVATE_KEY likely not set); skipping updater asset upload"
+          fi
 
   build-windows:
     needs: create-release
@@ -168,7 +231,17 @@ jobs:
         run: yarn --cwd clipper-app install
 
       - name: Build Windows bundle
-        run: yarn --cwd clipper-app tauri build
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            yarn --cwd clipper-app tauri build --config src-tauri/tauri.updater.conf.json
+          } else {
+            yarn --cwd clipper-app tauri build
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows release assets
         shell: pwsh
@@ -180,9 +253,11 @@ jobs:
           $files = @()
           if (Test-Path 'target/release/bundle/nsis') {
             $files += Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File
+            $files += Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe.sig' -File
           }
           if (Test-Path 'target/release/bundle/msi') {
             $files += Get-ChildItem -Path 'target/release/bundle/msi' -Filter '*.msi' -File
+            $files += Get-ChildItem -Path 'target/release/bundle/msi' -Filter '*.msi.sig' -File
           }
           if ($files.Count -eq 0) {
             Write-Error 'No Windows installer artifacts (.exe or .msi) found'
@@ -276,6 +351,7 @@ jobs:
             --out "dist-android/Clipper_${VERSION}_android-arm64.apk" \
             "/tmp/aligned.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "dist-android/Clipper_${VERSION}_android-arm64.apk"
+          sha256sum "dist-android/Clipper_${VERSION}_android-arm64.apk" | awk '{print $1}' > "dist-android/Clipper_${VERSION}_android-arm64.apk.sha256"
 
       - name: Clean up temporary Android signing files
         if: always()
@@ -288,4 +364,29 @@ jobs:
           TAG: ${{ needs.create-release.outputs.tag }}
           VERSION: ${{ needs.create-release.outputs.version }}
         run: |
-          gh release upload "$TAG" "dist-android/Clipper_${VERSION}_android-arm64.apk" --clobber
+          gh release upload "$TAG" \
+            "dist-android/Clipper_${VERSION}_android-arm64.apk" \
+            "dist-android/Clipper_${VERSION}_android-arm64.apk.sha256" \
+            --clobber
+
+  publish-updater-manifest:
+    needs: [create-release, build-macos, build-windows, build-android]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.build-macos.result == 'success' || needs.build-windows.result == 'success' || needs.build-android.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Generate and upload latest.json updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          node scripts/generate-latest-json.mjs --tag "$TAG" --repo "$GH_REPO" --changelog CHANGELOG.md --out latest.json --upload

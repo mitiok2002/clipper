@@ -201,3 +201,22 @@ export interface TransferProgress {
   total: number;
   status: 'active' | 'waiting' | 'done' | 'failed' | 'cancelled';
 }
+
+// App update types
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
+  pubDate: string | null;
+}
+
+export interface UpdateProgressPayload {
+  phase: 'downloading' | 'verifying' | 'installing';
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
+export interface InstallUpdateResult {
+  started: boolean;
+  needsInstallPermission: boolean;
+  message: string | null;
+}

@@ -340,4 +340,20 @@ export const ru: Record<TranslationKey, string> = {
   'toast.loadPartialFailed': 'Не удалось загрузить некоторые данные',
   'toast.loadDataFailed': 'Не удалось загрузить данные приложения',
   'toast.windowAutoLocked': 'Окно заблокировано. Синхронизация продолжается',
+
+  // App updates
+  'update.checkButton': 'Проверить обновления',
+  'update.checking': 'Проверка…',
+  'update.upToDate': 'Установлена последняя версия',
+  'update.availableTitle': 'Доступно обновление v{version}',
+  'update.installButton': 'Обновить',
+  'update.retryInstallButton': 'Установить',
+  'update.downloading': 'Скачивание… {percent}%',
+  'update.downloadingUnknown': 'Скачивание… {size}',
+  'update.verifying': 'Проверка файла…',
+  'update.installing': 'Установка…',
+  'update.permissionHint': 'Разрешите установку приложений из Clipper в настройках системы, затем нажмите «Установить».',
+  'update.checkFailed': 'Не удалось проверить обновления: {error}',
+  'update.installFailed': 'Ошибка обновления: {error}',
+  'update.dismiss': 'Скрыть',
 } as const;

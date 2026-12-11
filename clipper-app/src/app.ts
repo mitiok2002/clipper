@@ -1,5 +1,11 @@
-import { store, type Toast, type View } from './state/store';
-import { eventManager, onAccessibilityStatus, onNavigate, type FileOfferPayload } from './api/events';
+import { store, type Toast, type UpdateState, type View } from './state/store';
+import {
+  eventManager,
+  onAccessibilityStatus,
+  onNavigate,
+  onUpdateProgress,
+  type FileOfferPayload,
+} from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -17,7 +23,7 @@ import {
   setLanguage,
   t,
 } from './i18n';
-import { isAndroid, isDesktop, isMac, isWindows } from './utils/platform';
+import { isAndroid, isDesktop, isIOS, isMac, isWindows } from './utils/platform';
 import type {
   AppLanguage,
   AppTheme,
@@ -29,6 +35,7 @@ import type {
   ScreenshotTarget,
   SecretStorageMethod,
   TransferProgress,
+  UpdateProgressPayload,
 } from './api/types';
 import { applyTheme } from './theme';
 // ?url suffix prevents race condition where Tauri webview loads before Vite is ready,
@@ -36,6 +43,8 @@ import { applyTheme } from './theme';
 import logoDark from './assets/logo_dark.svg?url';
 
 const DEFAULT_GLOBAL_SHORTCUT = 'CommandOrControl+Shift+D';
+const UPDATE_CHECK_STORAGE_KEY = 'clipper_last_update_check';
+const UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 const MODIFIER_CODES = new Set([
   'MetaLeft',
@@ -95,6 +104,7 @@ class App {
   private lightboxCleanup: (() => void) | null = null;
   private resolvedReceivedFilesDir = '';
   private resolvedForRaw: string | null = null;
+  private updatePhase: UpdateProgressPayload['phase'] | null = null;
 
   constructor(rootElement: HTMLElement) {
     this.root = rootElement;
@@ -290,6 +300,9 @@ class App {
 
     // Setup auto-lock activity tracking
     this.setupActivityTracking();
+
+    // Silent startup update check after initial load
+    this.scheduleStartupUpdateCheck();
   }
 
   /**
@@ -601,6 +614,25 @@ class App {
         } catch (error) {
           store.addToast(getErrorMessage(error), 'error');
         }
+        return;
+      }
+
+      // In-app updates
+      if (target.closest('#btn-check-update')) {
+        void this.runUpdateCheck(false);
+        return;
+      }
+
+      if (target.closest('#btn-install-update')) {
+        void this.runInstallUpdate();
+        return;
+      }
+
+      if (target.closest('#btn-dismiss-update')) {
+        store.update('updateState', (s) => ({
+          ...s,
+          dismissedVersion: s.availableVersion,
+        }));
         return;
       }
 
@@ -1526,11 +1558,14 @@ class App {
 
     // Handle navigation requests from system tray
     void onNavigate((view) => {
-      if (
-        (view === 'dashboard' || view === 'peers' || view === 'settings') &&
-        store.get('vaultStatus') === 'Unlocked'
-      ) {
-        store.set('currentView', view);
+      const targetView: View | null =
+        view === 'dashboard' || view === 'peers' || view === 'settings'
+          ? view
+          : view === 'open_settings' || view === 'update_available'
+            ? 'settings'
+            : null;
+      if (targetView && store.get('vaultStatus') === 'Unlocked') {
+        store.set('currentView', targetView);
       }
     }).catch(console.error);
 
@@ -1686,6 +1721,7 @@ class App {
     store.subscribe('pairedPeers', () => this.renderPeersList());
     store.subscribe('clipboardHistory', () => this.renderClipboardHistory());
     store.subscribe('transfers', () => this.renderActiveTransfers());
+    store.subscribe('updateState', () => this.updateUpdateUI());
     store.subscribe('toasts', () => this.renderToasts());
     store.subscribe('showPairingModal', () => this.renderPairingModal());
     store.subscribe('pairingModalMode', () => this.renderPairingModal());
@@ -2109,6 +2145,7 @@ class App {
   private renderNavItem(view: View, iconName: IconName, label: string): string {
     const currentView = store.get('currentView');
     const isActive = currentView === view;
+    const hasUpdate = view === 'settings' && !isIOS() && store.get('updateState').availableVersion !== null;
 
     return `
       <button
@@ -2117,6 +2154,11 @@ class App {
       >
         <div class="relative">
           ${icon(iconName, 20)}
+          ${
+            view === 'settings'
+              ? `<span id="nav-settings-update-badge" class="update-badge ${hasUpdate ? '' : 'hidden'}"></span>`
+              : ''
+          }
         </div>
         <span>${label}</span>
       </button>
@@ -2220,6 +2262,11 @@ class App {
           </div>`
               : ''
           }
+
+          <!-- Update Available Banner -->
+          <div id="dashboard-update-banner" class="${this.isDashboardUpdateBannerVisible(state.updateState) ? 'card-glow-teal p-3.5 mb-3' : 'hidden'}">
+            ${this.isDashboardUpdateBannerVisible(state.updateState) ? this.renderDashboardUpdateBannerContent(state.updateState) : ''}
+          </div>
 
           <!-- Active File Transfers -->
           <div id="active-transfers-container" class="${state.transfers.length > 0 ? '' : 'hidden'} mb-3 space-y-2 max-h-52 overflow-y-auto">
@@ -2725,10 +2772,17 @@ class App {
                 ${icon('clipboard', 20, 'text-white')}
               </div>
               <div>
-                <p class="text-sm font-semibold text-white">${t('app.name')} <span class="text-white/40 font-normal">v${store.get('appVersion') || '?'}</span></p>
+                <p class="text-sm font-semibold text-white">${t('app.name')} <span class="text-white/40 font-normal">v${escapeHtml(store.get('appVersion') || '?')}</span></p>
                 <p class="text-xs text-white/40">${t('settings.aboutTagline')}</p>
               </div>
             </div>
+            ${
+              isIOS()
+                ? ''
+                : `<div id="settings-update-section" class="mt-3 pt-3 border-t border-white/10">
+              ${this.renderSettingsUpdateSection(store.get('updateState'))}
+            </div>`
+            }
           </div>
         </div>
       </div>
@@ -4055,6 +4109,374 @@ class App {
 
     if (store.get('vaultStatus') === 'Unlocked') {
       this.resetAutoLockTimer(true);
+    }
+  }
+
+  private scheduleStartupUpdateCheck(): void {
+    if (isIOS()) return;
+    setTimeout(() => {
+      let shouldCheck = true;
+      try {
+        const raw = localStorage.getItem(UPDATE_CHECK_STORAGE_KEY);
+        if (raw !== null) {
+          const lastCheck = Number(raw);
+          const elapsed = Date.now() - lastCheck;
+          if (Number.isFinite(lastCheck) && lastCheck > 0 && elapsed >= 0 && elapsed < UPDATE_CHECK_INTERVAL_MS) {
+            shouldCheck = false;
+          }
+        }
+      } catch {
+        // Ignore localStorage access errors
+      }
+      if (shouldCheck) {
+        void this.runUpdateCheck(true);
+      }
+    }, 4000);
+  }
+
+  private async runUpdateCheck(silent: boolean): Promise<void> {
+    if (isIOS()) return;
+    const current = store.get('updateState');
+    if (current.status === 'checking' || current.status === 'downloading' || current.status === 'installing') {
+      return;
+    }
+
+    const previousState = current;
+    store.update('updateState', (s) => ({
+      ...s,
+      status: 'checking',
+      error: null,
+    }));
+
+    try {
+      const info = await commands.checkForUpdate();
+      try {
+        localStorage.setItem(UPDATE_CHECK_STORAGE_KEY, String(Date.now()));
+      } catch {
+        // Ignore localStorage write errors
+      }
+
+      if (info) {
+        store.update('updateState', (s) => ({
+          ...s,
+          status: 'available',
+          availableVersion: info.version,
+          notes: info.notes,
+          pubDate: info.pubDate,
+          downloadedBytes: 0,
+          totalBytes: null,
+          error: null,
+          dismissedVersion: silent ? s.dismissedVersion : null,
+        }));
+      } else {
+        store.update('updateState', (s) => ({
+          ...s,
+          status: silent ? 'idle' : 'upToDate',
+          availableVersion: null,
+          notes: null,
+          pubDate: null,
+          downloadedBytes: 0,
+          totalBytes: null,
+          error: null,
+        }));
+      }
+    } catch (error) {
+      if (silent) {
+        store.set('updateState', previousState);
+        return;
+      }
+      const errMsg = getErrorMessage(error);
+      store.update('updateState', (s) => ({
+        ...s,
+        status: 'error',
+        error: errMsg,
+      }));
+      store.addToast(t('update.checkFailed', { error: escapeHtml(errMsg) }), 'error');
+    }
+  }
+
+  private async runInstallUpdate(): Promise<void> {
+    if (isIOS()) return;
+    const current = store.get('updateState');
+    if (current.status === 'downloading' || current.status === 'installing') {
+      return;
+    }
+
+    this.updatePhase = 'downloading';
+    store.update('updateState', (s) => ({
+      ...s,
+      status: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: null,
+      error: null,
+    }));
+
+    const unlisten = onUpdateProgress((payload) => {
+      this.updatePhase = payload.phase;
+      const nextStatus = payload.phase === 'downloading' ? 'downloading' : 'installing';
+      store.update('updateState', (s) => ({
+        ...s,
+        status: nextStatus,
+        downloadedBytes: payload.downloadedBytes,
+        totalBytes: payload.totalBytes,
+      }));
+    });
+
+    try {
+      const result = await commands.installUpdate();
+      if (result.needsInstallPermission) {
+        this.updatePhase = null;
+        store.update('updateState', (s) => ({
+          ...s,
+          status: 'permissionRequired',
+          error: result.message,
+        }));
+      } else if (isAndroid() && result.started) {
+        this.updatePhase = null;
+        store.update('updateState', (s) => ({
+          ...s,
+          status: 'available',
+          error: null,
+        }));
+      } else if (!result.started) {
+        this.updatePhase = null;
+        store.update('updateState', (s) => ({
+          ...s,
+          status: 'available',
+          error: result.message,
+        }));
+        if (result.message) {
+          store.addToast(t('update.installFailed', { error: escapeHtml(result.message) }), 'error');
+        }
+      }
+    } catch (error) {
+      this.updatePhase = null;
+      const errMsg = getErrorMessage(error);
+      store.update('updateState', (s) => ({
+        ...s,
+        status: 'available',
+        error: errMsg,
+      }));
+      store.addToast(t('update.installFailed', { error: escapeHtml(errMsg) }), 'error');
+    } finally {
+      unlisten();
+    }
+  }
+
+  private isDashboardUpdateBannerVisible(updateState: UpdateState): boolean {
+    if (isIOS()) return false;
+    const { status, dismissedVersion, availableVersion } = updateState;
+    if (
+      status !== 'available' &&
+      status !== 'downloading' &&
+      status !== 'installing' &&
+      status !== 'permissionRequired'
+    ) {
+      return false;
+    }
+    return (
+      dismissedVersion !== availableVersion ||
+      status === 'downloading' ||
+      status === 'installing' ||
+      status === 'permissionRequired'
+    );
+  }
+
+  private formatUpdateNotesLines(notes: string | null): string[] {
+    if (!notes) return [];
+    return notes
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^[#\-*]+\s*/, '').trim())
+      .filter((line) => line.length > 0)
+      .slice(0, 2);
+  }
+
+  private renderUpdateProgress(updateState: UpdateState): string {
+    const { status, downloadedBytes, totalBytes } = updateState;
+    let progressText: string;
+    let fillClass = '';
+    let fillStyle = '';
+
+    if (status === 'downloading') {
+      if (totalBytes !== null && totalBytes > 0) {
+        const percent = Math.min(100, Math.max(0, Math.round((downloadedBytes / totalBytes) * 100)));
+        progressText = t('update.downloading', { percent });
+        fillStyle = `width: ${percent}%`;
+      } else {
+        progressText = t('update.downloadingUnknown', { size: this.formatBytes(downloadedBytes) });
+        fillClass = 'is-indeterminate';
+      }
+    } else {
+      progressText = this.updatePhase === 'verifying' ? t('update.verifying') : t('update.installing');
+      if (this.updatePhase === 'verifying') {
+        fillClass = 'is-indeterminate';
+      } else {
+        fillClass = 'is-done';
+        fillStyle = 'width: 100%';
+      }
+    }
+
+    return `
+      <div class="mt-2.5">
+        <div class="flex items-center justify-between text-xs text-white/60 mb-1.5">
+          <span>${escapeHtml(progressText)}</span>
+        </div>
+        <div class="transfer-progress-track">
+          <div class="transfer-progress-fill ${fillClass}" style="${fillStyle}"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderDashboardUpdateBannerContent(updateState: UpdateState): string {
+    const { status, availableVersion, notes } = updateState;
+    const safeVersion = escapeHtml(availableVersion ?? '');
+    const isBusy = status === 'downloading' || status === 'installing';
+    const isPerm = status === 'permissionRequired';
+    const noteLines = !isBusy && !isPerm ? this.formatUpdateNotesLines(notes) : [];
+
+    return `
+      <div class="flex items-start gap-3">
+        <div class="icon-container-teal shrink-0">
+          ${icon('download', 18)}
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-start justify-between gap-2">
+            <p class="font-medium text-sm text-white">${t('update.availableTitle', { version: safeVersion })}</p>
+            ${
+              isBusy
+                ? ''
+                : `<button
+              type="button"
+              id="btn-dismiss-update"
+              class="p-1 -mt-1 -mr-1 rounded-lg text-white/40 hover:text-white/70 hover:bg-white/10 transition-colors shrink-0"
+              title="${t('update.dismiss')}"
+              aria-label="${t('update.dismiss')}"
+            >${icon('x', 14)}</button>`
+            }
+          </div>
+          ${noteLines.map((line) => `<p class="text-xs text-white/60 mt-1 line-clamp-1">${escapeHtml(line)}</p>`).join('')}
+          ${isPerm ? `<p class="text-xs text-amber-400 mt-1.5">${t('update.permissionHint')}</p>` : ''}
+          ${isBusy ? this.renderUpdateProgress(updateState) : ''}
+          ${
+            isBusy
+              ? ''
+              : `<div class="flex flex-wrap items-center gap-2 mt-3">
+            <button
+              type="button"
+              id="btn-install-update"
+              class="btn btn-primary text-xs"
+              style="padding: 0.45rem 0.85rem; font-size: 0.75rem;"
+            >${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</button>
+          </div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSettingsUpdateSection(updateState: UpdateState): string {
+    const { status, availableVersion, notes, error } = updateState;
+    const safeVersion = escapeHtml(availableVersion ?? '');
+
+    if (status === 'checking') {
+      return `
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-xs text-white/50">${t('update.checking')}</span>
+          <button
+            type="button"
+            id="btn-check-update"
+            disabled
+            class="btn btn-secondary text-xs shrink-0 opacity-70 cursor-not-allowed"
+            style="padding: 0.4rem 0.75rem; font-size: 0.75rem;"
+          >
+            ${icon('loader', 13, 'animate-spin')}
+            <span>${t('update.checking')}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    if (status === 'downloading' || status === 'installing') {
+      return `
+        <div>
+          <p class="text-xs font-medium text-white">${t('update.availableTitle', { version: safeVersion })}</p>
+          ${this.renderUpdateProgress(updateState)}
+        </div>
+      `;
+    }
+
+    if (status === 'available' || status === 'permissionRequired') {
+      const isPerm = status === 'permissionRequired';
+      const noteLines = !isPerm ? this.formatUpdateNotesLines(notes) : [];
+      return `
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex-1 min-w-0">
+            <p class="text-xs font-medium text-teal-400">${t('update.availableTitle', { version: safeVersion })}</p>
+            ${noteLines.map((line) => `<p class="text-xs text-white/50 mt-1 line-clamp-1">${escapeHtml(line)}</p>`).join('')}
+            ${isPerm ? `<p class="text-xs text-amber-400 mt-1">${t('update.permissionHint')}</p>` : ''}
+            ${!isPerm && error ? `<p class="text-xs text-red-400 mt-1">${escapeHtml(error)}</p>` : ''}
+          </div>
+          <button
+            type="button"
+            id="btn-install-update"
+            class="btn btn-primary text-xs shrink-0"
+            style="padding: 0.4rem 0.85rem; font-size: 0.75rem;"
+          >
+            ${icon('download', 13)}
+            <span>${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex-1 min-w-0">
+          ${
+            status === 'upToDate'
+              ? `<p class="text-xs text-teal-400">${t('update.upToDate')}</p>`
+              : status === 'error' && error
+                ? `<p class="text-xs text-red-400 truncate">${t('update.checkFailed', { error: escapeHtml(error) })}</p>`
+                : ''
+          }
+        </div>
+        <button
+          type="button"
+          id="btn-check-update"
+          class="btn btn-secondary text-xs shrink-0"
+          style="padding: 0.4rem 0.75rem; font-size: 0.75rem;"
+        >
+          ${icon('refreshCw', 13)}
+          <span>${t('update.checkButton')}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private updateUpdateUI(): void {
+    if (store.get('vaultStatus') !== 'Unlocked') return;
+    const updateState = store.get('updateState');
+
+    const badge = document.getElementById('nav-settings-update-badge');
+    if (badge) {
+      const hasUpdate = !isIOS() && updateState.availableVersion !== null;
+      badge.classList.toggle('hidden', !hasUpdate);
+    }
+
+    const view = store.get('currentView');
+    if (view === 'dashboard') {
+      const banner = document.getElementById('dashboard-update-banner');
+      if (banner) {
+        const visible = this.isDashboardUpdateBannerVisible(updateState);
+        banner.className = visible ? 'card-glow-teal p-3.5 mb-3' : 'hidden';
+        banner.innerHTML = visible ? this.renderDashboardUpdateBannerContent(updateState) : '';
+      }
+    } else if (view === 'settings') {
+      const section = document.getElementById('settings-update-section');
+      if (section && !isIOS()) {
+        section.innerHTML = this.renderSettingsUpdateSection(updateState);
+      }
     }
   }
 }

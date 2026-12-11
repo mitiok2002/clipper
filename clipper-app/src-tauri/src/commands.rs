@@ -1974,3 +1974,21 @@ pub async fn open_app_info_settings() -> Result<()> {
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn check_for_update(
+    app_handle: AppHandle,
+) -> Result<Option<crate::updater::UpdateInfo>> {
+    crate::updater::check_for_update(&app_handle)
+        .await
+        .map_err(ClipperError::Network)
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app_handle: AppHandle,
+) -> Result<crate::updater::InstallUpdateResult> {
+    crate::updater::install_update(&app_handle)
+        .await
+        .map_err(ClipperError::Network)
+}

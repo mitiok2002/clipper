@@ -64,6 +64,7 @@ async-trait.workspace = true
 tauri-plugin-single-instance.workspace = true
 tauri-plugin-autostart.workspace = true
 tauri-plugin-global-shortcut.workspace = true
+tauri-plugin-updater.workspace = true
 
 # Android: the background service starts the sync core directly (see headless.rs)
 [target.'cfg(target_os = "android")'.dependencies]
