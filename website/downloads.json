@@ -1,11 +1,11 @@
 {
-  "version": "0.9.1",
-  "tag": "v0.9.1",
+  "version": "0.9.2",
+  "tag": "v0.9.2",
   "assets": {
-    "exe": "https://github.com/mitiok2002/clipper/releases/download/v0.9.1/Clipper_0.9.1_x64-setup.exe",
-    "msi": "https://github.com/mitiok2002/clipper/releases/download/v0.9.1/Clipper_0.9.1_x64_en-US.msi",
-    "dmg-arm": "https://github.com/mitiok2002/clipper/releases/download/v0.9.1/Clipper_0.9.1_aarch64.dmg",
-    "dmg-intel": "https://github.com/mitiok2002/clipper/releases/download/v0.9.1/Clipper_0.9.1_x64.dmg",
-    "apk": "https://github.com/mitiok2002/clipper/releases/download/v0.9.1/Clipper_0.9.1_android-arm64.apk"
+    "exe": "https://github.com/mitiok2002/clipper/releases/download/v0.9.2/Clipper_0.9.2_x64-setup.exe",
+    "msi": "https://github.com/mitiok2002/clipper/releases/download/v0.9.2/Clipper_0.9.2_x64_en-US.msi",
+    "dmg-arm": "https://github.com/mitiok2002/clipper/releases/download/v0.9.2/Clipper_0.9.2_aarch64.dmg",
+    "dmg-intel": "https://github.com/mitiok2002/clipper/releases/download/v0.9.2/Clipper_0.9.2_x64.dmg",
+    "apk": "https://github.com/mitiok2002/clipper/releases/download/v0.9.2/Clipper_0.9.2_android-arm64.apk"
   }
 }
