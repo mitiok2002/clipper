@@ -105,6 +105,8 @@ export interface AppSettings {
   clipboard_history_limit: number;
   /** Whether to persist clipboard history across app restarts */
   keep_history: boolean;
+  /** Whether to persist full-size images in encrypted history on disk */
+  keep_history_images: boolean;
   clipboard_poll_interval_ms: number;
   /** Authentication method for vault access ('pin', 'secure_storage', or 'secure_storage_with_pin') */
   auth_method: AuthMethod | null;

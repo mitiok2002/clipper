@@ -110,6 +110,7 @@ class Store {
         auto_sync_enabled: true,
         clipboard_history_limit: 50,
         keep_history: true,
+        keep_history_images: false,
         clipboard_poll_interval_ms: 500,
         auth_method: null,
         screen_lock_mode: 'off',

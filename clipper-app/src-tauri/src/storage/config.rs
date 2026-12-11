@@ -42,6 +42,10 @@ pub struct AppSettings {
     /// When true, history is saved to the encrypted vault.
     /// When false, history is cleared on exit.
     pub keep_history: bool,
+    /// Whether to persist full-resolution clipboard history images on disk in
+    /// encrypted form (`history_images/`), bounded by `clipboard_history_limit`.
+    /// Only takes effect when `keep_history` is also enabled.
+    pub keep_history_images: bool,
     pub clipboard_poll_interval_ms: u64,
     /// Preferred authentication method for vault access.
     /// Currently only "pin" is supported. None means not yet configured (onboarding).
@@ -101,6 +105,7 @@ impl Default for AppSettings {
             auto_sync_enabled: true,
             clipboard_history_limit: 50,
             keep_history: true,
+            keep_history_images: false,
             clipboard_poll_interval_ms: 500,
             auth_method: None,
             hide_clipboard_content: false,
@@ -337,5 +342,19 @@ mod tests {
         let reloaded: AppSettings = serde_json::from_str(&on_disk).expect("reload disk settings");
         assert_eq!(reloaded.screen_lock_mode, ScreenLockMode::Pin);
         assert_eq!(reloaded.screen_lock_pin_hash.as_deref(), Some("abcd:1234"));
+    }
+
+    #[test]
+    fn default_keep_history_images_is_false_and_backward_compatible() {
+        let settings = AppSettings::default();
+        assert!(!settings.keep_history_images);
+
+        let old_json = r#"{"device_name":"TestDevice","keep_history":true}"#;
+        let parsed: AppSettings = serde_json::from_str(old_json).expect("deserialize old settings");
+        assert!(!parsed.keep_history_images);
+
+        let enabled: AppSettings =
+            serde_json::from_str(r#"{"keep_history_images":true}"#).expect("deserialize enabled");
+        assert!(enabled.keep_history_images);
     }
 }

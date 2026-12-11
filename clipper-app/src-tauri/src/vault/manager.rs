@@ -630,6 +630,11 @@ impl VaultManager {
             .map(|k| zeroize::Zeroizing::new(k.as_bytes().to_vec()))
     }
 
+    /// Returns a clone of the active `VaultKey` when the vault is open.
+    pub fn vault_key(&self) -> Option<VaultKey> {
+        self.key.clone()
+    }
+
     /// Check if the vault is currently open (unlocked).
     pub fn is_open(&self) -> bool {
         self.key.is_some()

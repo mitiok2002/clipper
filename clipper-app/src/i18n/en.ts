@@ -125,6 +125,8 @@ export const en = {
   'settings.historyLimit': 'History limit',
   'settings.keepHistory': 'Keep clipboard history',
   'settings.keepHistoryHint': 'Save history in encrypted vault',
+  'settings.keepHistoryImages': 'Save images in history',
+  'settings.keepHistoryImagesHint': 'Keep full-size images encrypted on disk within the history limit',
   'settings.security': 'Security',
   'settings.screenLock': 'Screen lock',
   'settings.screenLockHint': 'Protect the app window with a PIN or biometrics. Sync keeps running',
