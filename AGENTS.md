@@ -21,6 +21,7 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 - Plugin JS bindings after `guest-js/` changes: `cd clipper-app/tauri-plugin-clipper-share && yarn build`; same for `tauri-plugin-clipper-secret`.
 - Website: `cd website && yarn install && yarn build`; dev server: `yarn dev` on port 3000; format: `yarn format:fix`.
 - No JS test script exists. Rust unit tests exist in backend modules; pairing/mobile/network behavior still needs manual multi-device testing.
+- Worktree Cargo builds: set `CARGO_TARGET_DIR=/Users/mitiok2002/Projects/clipper/target` so worktrees share the main `target/` instead of duplicating build artifacts; `target/` and `clipper-app/src-tauri/gen/android/app/build` are safe to clean when disk space is tight.
 
 ## Entrypoints
 
