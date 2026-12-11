@@ -6,3 +6,16 @@ website/dist
 .playwright-mcp
 audit.log
 .promo-tmp/
+
+# Local secrets, keys & signing material
+.env
+.env.*
+*.keystore
+*.jks
+*.key
+*.pem
+*.p12
+*.pfx
+key.properties
+local.properties
+vault.enc
