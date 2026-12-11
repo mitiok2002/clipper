@@ -538,6 +538,7 @@ pub async fn clear_clipboard_history(state: State<'_, AppState>) -> Result<()> {
         let mut history = state.clipboard_history.write().await;
         history.clear();
     }
+    state.clear_images().await;
     // Flush-on-write: persist cleared history to vault immediately
     state.flush_clipboard_history().await?;
     crate::tray::refresh_tray_global();
@@ -557,8 +558,17 @@ pub async fn update_settings(
     state: State<'_, AppState>,
     mut settings: AppSettings,
 ) -> Result<()> {
-    // Check if device name, remember_unlock, or global_shortcut changed
-    let (old_device_name, old_remember, old_shortcut, old_lock_mode, old_pin_hash) = {
+    // Check if device name, remember_unlock, global_shortcut, or history persistence changed
+    let (
+        old_device_name,
+        old_remember,
+        old_shortcut,
+        old_lock_mode,
+        old_pin_hash,
+        old_limit,
+        old_keep_history,
+        old_keep_history_images,
+    ) = {
         let current = state.settings.read().await;
         (
             current.device_name.clone(),
@@ -566,6 +576,9 @@ pub async fn update_settings(
             current.global_shortcut.clone(),
             current.screen_lock_mode,
             current.screen_lock_pin_hash.clone(),
+            current.clipboard_history_limit,
+            current.keep_history,
+            current.keep_history_images,
         )
     };
     settings.screen_lock_mode = old_lock_mode;
@@ -588,6 +601,32 @@ pub async fn update_settings(
     {
         let mut current = state.settings.write().await;
         *current = settings.clone();
+    }
+
+    if settings.clipboard_history_limit < old_limit {
+        {
+            let mut history = state.clipboard_history.write().await;
+            history.truncate(settings.clipboard_history_limit);
+        }
+        if let Err(e) = state.flush_clipboard_history().await {
+            warn!("Failed to flush truncated clipboard history: {}", e);
+        }
+        crate::tray::refresh_tray_global();
+    }
+
+    let was_persisting = old_keep_history && old_keep_history_images;
+    let now_persisting = settings.keep_history && settings.keep_history_images;
+    if !now_persisting && was_persisting {
+        match tokio::task::spawn_blocking(crate::vault::image_store::clear_all_images).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("Failed to clear persisted history images: {}", e),
+            Err(e) => warn!("Failed to join history image clear task: {}", e),
+        }
+    } else if now_persisting && !was_persisting {
+        state.persist_cached_history_images().await;
+        state.reconcile_persisted_images().await;
+    } else if now_persisting && settings.clipboard_history_limit < old_limit {
+        state.reconcile_persisted_images().await;
     }
 
     #[cfg(target_os = "android")]
@@ -1180,6 +1219,7 @@ pub(crate) async fn finish_unlock(state: &AppState, manager: VaultManager) {
     }
     *state.vault_manager.write().await = Some(manager);
     *state.vault_status.write().await = VaultStatus::Unlocked;
+    state.reconcile_persisted_images().await;
 
     // Start network and clipboard services BEFORE emitting the event
     if let Err(e) = crate::start_network_services().await {

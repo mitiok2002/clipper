@@ -14,6 +14,7 @@ pub mod auth;
 pub mod auth_persistence;
 pub mod device_key;
 pub mod error;
+pub mod image_store;
 pub mod manager;
 pub mod salt;
 pub mod storage;

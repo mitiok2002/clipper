@@ -1249,6 +1249,14 @@ class App {
         try {
           await commands.updateSettings(settings);
           store.set('settings', settings);
+          if (value < oldSettings.clipboard_history_limit) {
+            try {
+              const history = await commands.getClipboardHistory();
+              store.set('clipboardHistory', history);
+            } catch {
+              // Non-fatal UI refresh failure after setting was already saved
+            }
+          }
         } catch (error) {
           store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
           (target as HTMLSelectElement).value = String(oldSettings.clipboard_history_limit);
@@ -1381,6 +1389,20 @@ class App {
       if (target.id === 'keep-history-toggle') {
         const checked = (target as HTMLInputElement).checked;
         const settings = { ...store.get('settings'), keep_history: checked };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          (target as HTMLInputElement).checked = !checked;
+        }
+        return;
+      }
+
+      // Keep history images toggle
+      if (target.id === 'keep-history-images-toggle') {
+        const checked = (target as HTMLInputElement).checked;
+        const settings = { ...store.get('settings'), keep_history_images: checked };
         try {
           await commands.updateSettings(settings);
           store.set('settings', settings);
@@ -1805,6 +1827,7 @@ class App {
       }
       document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
       document.getElementById('received-files-row')?.classList.toggle('hidden', !settings.accept_files);
+      document.getElementById('keep-history-images-option')?.classList.toggle('hidden', !settings.keep_history);
       const receivedFilesDisplay = document.getElementById('received-files-display');
       if (receivedFilesDisplay) {
         receivedFilesDisplay.textContent = this.formatReceivedFilesDir(settings.received_files_dir ?? '');
@@ -2445,6 +2468,21 @@ class App {
                 class="checkbox"
               />
             </label>
+            <div id="keep-history-images-option" class="${settings.keep_history ? '' : 'hidden'}">
+              <div class="divider"></div>
+              <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.keepHistoryImages')}</span>
+                  <span class="text-xs text-white/40">${t('settings.keepHistoryImagesHint')}</span>
+                </div>
+                <input
+                  type="checkbox"
+                  id="keep-history-images-toggle"
+                  ${settings.keep_history_images ? 'checked' : ''}
+                  class="checkbox"
+                />
+              </label>
+            </div>
           </div>
         </div>
 

@@ -179,6 +179,7 @@ pub fn delete_vault() -> Result<()> {
     if vault_path.exists() {
         std::fs::remove_file(&vault_path)?;
     }
+    let _ = crate::vault::image_store::clear_all_images();
     Ok(())
 }
 

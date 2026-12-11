@@ -107,22 +107,170 @@ pub struct AppState {
 const IMAGE_CACHE_SIZE: usize = 10;
 
 impl AppState {
-    pub async fn remember_image(&self, content: &crate::clipboard::ClipContent) {
-        if !matches!(content, crate::clipboard::ClipContent::Image(_)) {
-            return;
-        }
-        let hash = content.hash();
+    async fn should_persist_images(&self) -> bool {
+        let s = self.settings.read().await;
+        s.keep_history && s.keep_history_images
+    }
+
+    async fn current_vault_key(&self) -> Option<crate::vault::VaultKey> {
+        self.vault_manager
+            .read()
+            .await
+            .as_ref()
+            .and_then(|m| m.vault_key())
+    }
+
+    async fn warm_ram_image_cache(&self, hash: String, content: crate::clipboard::ClipContent) {
         let mut cache = self.image_cache.write().await;
-        cache.retain(|(h, _)| *h != hash);
-        cache.push((hash, content.clone()));
+        cache.retain(|(h, _)| !h.eq_ignore_ascii_case(&hash));
+        cache.push((hash, content));
         if cache.len() > IMAGE_CACHE_SIZE {
             cache.remove(0);
         }
     }
 
+    pub async fn remember_image(&self, content: &crate::clipboard::ClipContent) {
+        let crate::clipboard::ClipContent::Image(img) = content else {
+            return;
+        };
+        let hash = content.hash();
+        self.warm_ram_image_cache(hash.clone(), content.clone())
+            .await;
+
+        if self.should_persist_images().await {
+            if let Some(key) = self.current_vault_key().await {
+                let bytes = img.bytes.clone();
+                match tokio::task::spawn_blocking(move || {
+                    crate::vault::image_store::save_image(&hash, &bytes, &key)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn!("Failed to persist history image: {}", e),
+                    Err(e) => warn!("Failed to join history image save task: {}", e),
+                }
+            }
+        }
+    }
+
     pub async fn cached_image(&self, hash: &str) -> Option<crate::clipboard::ClipContent> {
-        let cache = self.image_cache.read().await;
-        cache.iter().find(|(h, _)| h == hash).map(|(_, c)| c.clone())
+        {
+            let cache = self.image_cache.read().await;
+            if let Some((_, content)) = cache.iter().find(|(h, _)| h.eq_ignore_ascii_case(hash)) {
+                return Some(content.clone());
+            }
+        }
+
+        if !self.should_persist_images().await {
+            return None;
+        }
+        let key = self.current_vault_key().await?;
+        let hash_owned = hash.to_string();
+        let loaded = tokio::task::spawn_blocking(move || {
+            crate::vault::image_store::load_image(&hash_owned, &key)
+        })
+        .await;
+
+        match loaded {
+            Ok(Ok(Some(bytes))) => {
+                let img = crate::clipboard::content::ImageData::from_encoded(bytes)?;
+                let content = crate::clipboard::ClipContent::Image(img);
+                self.warm_ram_image_cache(hash.to_string(), content.clone())
+                    .await;
+                Some(content)
+            }
+            Ok(Ok(None)) => None,
+            Ok(Err(e)) => {
+                warn!("Failed to load persisted history image: {}", e);
+                None
+            }
+            Err(e) => {
+                warn!("Failed to join history image load task: {}", e);
+                None
+            }
+        }
+    }
+
+    pub async fn active_history_image_hashes(&self) -> HashSet<String> {
+        let history = self.clipboard_history.read().await;
+        history
+            .iter()
+            .filter(|e| e.content_type.is_some())
+            .map(|e| e.content_hash.to_ascii_lowercase())
+            .collect()
+    }
+
+    pub async fn reconcile_persisted_images(&self) {
+        if self.should_persist_images().await {
+            let hashes = self.active_history_image_hashes().await;
+            match tokio::task::spawn_blocking(move || {
+                crate::vault::image_store::prune_images(&hashes)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => warn!("Failed to prune persisted history images: {}", e),
+                Err(e) => warn!("Failed to join history image prune task: {}", e),
+            }
+        } else {
+            match tokio::task::spawn_blocking(crate::vault::image_store::clear_all_images).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("Failed to clear persisted history images: {}", e),
+                Err(e) => warn!("Failed to join history image clear task: {}", e),
+            }
+        }
+    }
+
+    pub async fn persist_cached_history_images(&self) {
+        if !self.should_persist_images().await {
+            return;
+        }
+        let Some(key) = self.current_vault_key().await else {
+            return;
+        };
+        let active_hashes = self.active_history_image_hashes().await;
+        let to_save: Vec<(String, Vec<u8>)> = {
+            let cache = self.image_cache.read().await;
+            cache
+                .iter()
+                .filter_map(|(hash, content)| {
+                    if !active_hashes.contains(&hash.to_ascii_lowercase()) {
+                        return None;
+                    }
+                    match content {
+                        crate::clipboard::ClipContent::Image(img) => {
+                            Some((hash.clone(), img.bytes.clone()))
+                        }
+                        crate::clipboard::ClipContent::Text(_) => None,
+                    }
+                })
+                .collect()
+        };
+
+        if to_save.is_empty() {
+            return;
+        }
+
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            for (hash, bytes) in to_save {
+                if let Err(err) = crate::vault::image_store::save_image(&hash, &bytes, &key) {
+                    warn!("Failed to persist cached history image {}: {}", hash, err);
+                }
+            }
+        })
+        .await
+        {
+            warn!("Failed to join persist cached images task: {}", e);
+        }
+    }
+
+    pub async fn clear_images(&self) {
+        self.image_cache.write().await.clear();
+        match tokio::task::spawn_blocking(crate::vault::image_store::clear_all_images).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("Failed to clear persisted history images: {}", e),
+            Err(e) => warn!("Failed to join history image clear task: {}", e),
+        }
     }
 
     pub fn new() -> Self {
@@ -154,7 +302,7 @@ impl AppState {
     }
 
     pub async fn add_clipboard_entry(&self, mut entry: ClipboardEntry) {
-        let modified = {
+        let active_hashes: HashSet<String> = {
             let mut history = self.clipboard_history.write().await;
 
             // Check for existing entry with the same content hash (deduplication)
@@ -187,13 +335,28 @@ impl AppState {
             // Trim to max size from settings
             let max_size = self.settings.read().await.clipboard_history_limit;
             history.truncate(max_size);
-            true
+
+            history
+                .iter()
+                .filter(|e| e.content_type.is_some())
+                .map(|e| e.content_hash.to_ascii_lowercase())
+                .collect()
         };
 
         // Flush-on-write: persist clipboard history immediately
-        if modified {
-            if let Err(e) = self.flush_clipboard_history().await {
-                warn!("Failed to flush clipboard history: {}", e);
+        if let Err(e) = self.flush_clipboard_history().await {
+            warn!("Failed to flush clipboard history: {}", e);
+        }
+
+        if self.should_persist_images().await {
+            match tokio::task::spawn_blocking(move || {
+                crate::vault::image_store::prune_images(&active_hashes)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => warn!("Failed to prune persisted history images: {}", e),
+                Err(e) => warn!("Failed to join history image prune task: {}", e),
             }
         }
     }

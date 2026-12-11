@@ -127,6 +127,8 @@ export const ru: Record<TranslationKey, string> = {
   'settings.historyLimit': 'Лимит',
   'settings.keepHistory': 'Сохранять историю',
   'settings.keepHistoryHint': 'Хранить в зашифрованном хранилище',
+  'settings.keepHistoryImages': 'Сохранять изображения в истории',
+  'settings.keepHistoryImagesHint': 'Хранить оригиналы картинок на диске в пределах лимита истории',
   'settings.security': 'Безопасность',
   'settings.screenLock': 'Блокировка экрана',
   'settings.screenLockHint': 'Защита окна приложения PIN-кодом или биометрией. Синхронизация продолжится',
