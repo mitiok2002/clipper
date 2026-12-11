@@ -69,7 +69,6 @@ git -C "$ROOT" add \
   clipper-app/package.json \
   clipper-app/src-tauri/Cargo.toml \
   clipper-app/src-tauri/tauri.conf.json \
-  website/downloads.json \
   Cargo.lock
 
 if ! git -C "$ROOT" diff --cached --quiet; then

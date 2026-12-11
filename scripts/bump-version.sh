@@ -73,28 +73,9 @@ function updateCargoPackageVersion(relPath) {
   fs.writeFileSync(filePath, out, 'utf8');
 }
 
-function writeDownloadsJson(relPath) {
-  const filePath = path.join(root, relPath);
-  const tag = `v${version}`;
-  const baseUrl = `https://github.com/mitiok2002/clipper/releases/download/${tag}`;
-  const payload = {
-    version,
-    tag,
-    assets: {
-      exe: `${baseUrl}/Clipper_${version}_x64-setup.exe`,
-      msi: `${baseUrl}/Clipper_${version}_x64_en-US.msi`,
-      'dmg-arm': `${baseUrl}/Clipper_${version}_aarch64.dmg`,
-      'dmg-intel': `${baseUrl}/Clipper_${version}_x64.dmg`,
-      apk: `${baseUrl}/Clipper_${version}_android-arm64.apk`,
-    },
-  };
-  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-}
-
 updateJsonVersion('clipper-app/package.json');
 updateJsonVersion('clipper-app/src-tauri/tauri.conf.json');
 updateCargoPackageVersion('clipper-app/src-tauri/Cargo.toml');
-writeDownloadsJson('website/downloads.json');
 EOF
 
 CARGO_BIN="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
@@ -109,5 +90,4 @@ echo "Updated version to $VERSION:"
 echo "  - clipper-app/package.json"
 echo "  - clipper-app/src-tauri/Cargo.toml"
 echo "  - clipper-app/src-tauri/tauri.conf.json"
-echo "  - website/downloads.json"
 echo "  - Cargo.lock"

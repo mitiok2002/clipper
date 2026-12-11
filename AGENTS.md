@@ -6,7 +6,6 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 
 - Main app: `clipper-app/` is a Tauri v2 app with vanilla TypeScript/Tailwind frontend and Rust backend.
 - Rust workspace root `Cargo.toml` includes `clipper-app/src-tauri`, `clipper-app/tauri-plugin-clipper-secret`, and `clipper-app/tauri-plugin-clipper-share`, so Rust build outputs live under root `target/`.
-- Website: `website/` is a separate static site package with its own `yarn.lock`, build script, and `.prettierrc`.
 - Generated Tauri platform projects live under `clipper-app/src-tauri/gen/`; prefer editing Tauri/plugin source or config and regenerating.
 
 ## Commands
@@ -19,7 +18,6 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 - App formatting: `cd clipper-app && yarn format:fix`.
 - Mobile dev/build: `cd clipper-app && yarn tauri android dev|build` or `yarn tauri ios dev|build`.
 - Plugin JS bindings after `guest-js/` changes: `cd clipper-app/tauri-plugin-clipper-share && yarn build`; same for `tauri-plugin-clipper-secret`.
-- Website: `cd website && yarn install && yarn build`; dev server: `yarn dev` on port 3000; format: `yarn format:fix`.
 - No JS test script exists. Rust unit tests exist in backend modules; pairing/mobile/network behavior still needs manual multi-device testing.
 - Worktree Cargo builds: set `CARGO_TARGET_DIR="$(git rev-parse --show-toplevel)/target"` (pointing to the main checkout's `target/`) so worktrees share one `target/` instead of duplicating build artifacts; `target/` and `clipper-app/src-tauri/gen/android/app/build` are safe to clean when disk space is tight.
 
@@ -61,7 +59,7 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 ## Releases, CI, Signing & Promo Media
 
 - **Repo & branches:** Public repo `https://github.com/mitiok2002/clipper`. Default/release branch is `main`; active development branch is `dev` (keep `main` fast-forwarded to `dev` before tagging releases).
-- **Version bumping:** Run `./scripts/bump-version.sh <X.Y.Z>` — automatically updates `clipper-app/package.json`, `clipper-app/src-tauri/Cargo.toml`, `clipper-app/src-tauri/tauri.conf.json`, `website/downloads.json`, and `Cargo.lock`.
+- **Version bumping:** Run `./scripts/bump-version.sh <X.Y.Z>` — automatically updates `clipper-app/package.json`, `clipper-app/src-tauri/Cargo.toml`, `clipper-app/src-tauri/tauri.conf.json`, and `Cargo.lock`.
 - **Releasing a new version:** Update `CHANGELOG.md` first, then run `./scripts/release.sh <X.Y.Z>` (or `--no-push` to inspect first) — bumps versions, runs `yarn build` + `cargo test`, commits, creates annotated tag `v<X.Y.Z>`, and pushes to GitHub.
 - **GitHub Actions CI (`.github/workflows/ci.yml`):** Push/PR on `main`/`dev` runs `check-tests` (Ubuntu `yarn build` + `cargo test`) and `check-windows` (`cargo check --tests` to avoid Tauri v2 lib-test `0xc0000139` missing-manifest loader errors on Windows). Supports manual `workflow_dispatch` with `platform` (`windows`, `android`, `macos`, `all`).
 - **GitHub Actions Release (`.github/workflows/release.yml`):** Triggered on `v*` tags (no Linux). Creates a Draft Release and uploads:
@@ -78,7 +76,7 @@ Compact guidance for OpenCode sessions in this repo. Prefer executable config an
 
 ## Style And Commits
 
-- App and website Prettier configs are identical: single quotes, 120 width, trailing commas.
+- App Prettier config: single quotes, 120 width, trailing commas.
 - Use `store.set`, `store.update`, and `store.subscribe` instead of ad hoc frontend globals.
 - Use Conventional Commits when asked to commit: `feat|fix|refactor|docs|chore|style(<scope>): <description>`.
 - Architecture changes belong in `ARCHITECTURE.md`; security/threat-model changes belong in `SECURITY.md`; minor fixes usually need no docs.
