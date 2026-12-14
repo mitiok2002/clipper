@@ -153,6 +153,8 @@ class Store {
         received_files_dir: '',
         ignored_apps: [],
         global_shortcut: 'CommandOrControl+Shift+D',
+        drop_window_enabled: true,
+        drop_window_position: 'edge',
       },
       deviceInfo: null,
       isLoading: true,

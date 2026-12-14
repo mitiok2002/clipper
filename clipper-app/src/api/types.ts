@@ -97,6 +97,21 @@ export type ImageCompression = 'off' | 'balanced' | 'strong';
 /** Where newly captured Android screenshots are sent. */
 export type ScreenshotTarget = 'clipboard' | 'file' | 'both';
 
+/** Where the floating file drop window appears on desktop. */
+export type DropWindowPosition = 'left' | 'edge' | 'right';
+
+export interface DropzoneStatePayload {
+  position: DropWindowPosition;
+  platform: 'macos' | 'windows' | 'linux';
+  theme: AppTheme;
+  language: AppLanguage;
+  connectedPeers: string[];
+  pairedCount: number;
+  vaultUnlocked: boolean;
+  preview: boolean;
+  manual: boolean;
+}
+
 export interface AppSettings {
   language: AppLanguage;
   theme: AppTheme;
@@ -141,12 +156,17 @@ export interface AppSettings {
   ignored_apps: string[];
   /** Global keyboard shortcut to show or hide the window (desktop) */
   global_shortcut: string;
+  /** Whether the floating file drop window is enabled (desktop) */
+  drop_window_enabled: boolean;
+  /** Where the floating file drop window appears (desktop) */
+  drop_window_position: DropWindowPosition;
 }
 
 // Device info
 export interface DeviceInfo {
   device_id: string;
   peer_id: string | null;
+  liveUpdatesSupported?: boolean;
 }
 
 // Event payloads

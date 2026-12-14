@@ -70,6 +70,14 @@ mod desktop {
         }
     }
 
+    fn drop_window_label(is_ru: bool) -> &'static str {
+        if is_ru {
+            "Приёмное окно"
+        } else {
+            "Drop Zone"
+        }
+    }
+
     fn open_files_dir_label(is_ru: bool) -> &'static str {
         if is_ru {
             "Открыть папку загрузки"
@@ -385,6 +393,8 @@ mod desktop {
         };
         let send_file_item =
             MenuItem::with_id(app, "send_file", send_file_label(is_ru), true, None::<&str>)?;
+        let drop_window_item =
+            MenuItem::with_id(app, "drop_window", drop_window_label(is_ru), true, None::<&str>)?;
         let open_files_item = MenuItem::with_id(
             app,
             "open_files_dir",
@@ -489,6 +499,7 @@ mod desktop {
         let mut menu_items: Vec<&dyn IsMenuItem<Wry>> = vec![
             &show_item,
             &send_file_item,
+            &drop_window_item,
             &open_files_item,
             &sep1,
             &status_item,
@@ -696,6 +707,54 @@ mod desktop {
         });
     }
 
+    /// Open the native file picker dialog and send selected files to paired peers.
+    pub fn open_send_file_dialog(app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app.run_on_main_thread(|| {
+                use objc2::MainThreadMarker;
+                use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
+
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return;
+                };
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+                let panel = NSOpenPanel::openPanel(mtm);
+                panel.setCanChooseFiles(true);
+                panel.setCanChooseDirectories(false);
+                panel.setAllowsMultipleSelection(true);
+                if panel.runModal() == NSModalResponseOK {
+                    let urls = panel.URLs();
+                    let count = urls.count();
+                    let mut paths = Vec::with_capacity(count);
+                    for i in 0..count {
+                        let url = urls.objectAtIndex(i);
+                        if let Some(p) = url.path() {
+                            paths.push(std::path::PathBuf::from(p.to_string()));
+                        }
+                    }
+                    send_picked_files(paths);
+                }
+            });
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app;
+            tauri::async_runtime::spawn(async move {
+                if let Ok(paths) =
+                    tokio::task::spawn_blocking(crate::windows_dialogs::pick_files).await
+                {
+                    send_picked_files(paths.into_iter().map(std::path::PathBuf::from).collect());
+                }
+            });
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            crate::show_main_window(app);
+        }
+    }
+
     /// Setup system tray with menu and click handlers (desktop only)
     pub fn setup_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = tauri::async_runtime::block_on(collect_tray_snapshot(app));
@@ -732,53 +791,10 @@ mod desktop {
                         crate::show_main_window(app);
                     }
                     "send_file" => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            let _ = app.run_on_main_thread(|| {
-                                use objc2::MainThreadMarker;
-                                use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
-
-                                let Some(mtm) = MainThreadMarker::new() else {
-                                    return;
-                                };
-                                #[allow(deprecated)]
-                                NSApplication::sharedApplication(mtm)
-                                    .activateIgnoringOtherApps(true);
-                                let panel = NSOpenPanel::openPanel(mtm);
-                                panel.setCanChooseFiles(true);
-                                panel.setCanChooseDirectories(false);
-                                panel.setAllowsMultipleSelection(true);
-                                if panel.runModal() == NSModalResponseOK {
-                                    let urls = panel.URLs();
-                                    let count = urls.count();
-                                    let mut paths = Vec::with_capacity(count);
-                                    for i in 0..count {
-                                        let url = urls.objectAtIndex(i);
-                                        if let Some(p) = url.path() {
-                                            paths.push(std::path::PathBuf::from(p.to_string()));
-                                        }
-                                    }
-                                    send_picked_files(paths);
-                                }
-                            });
-                        }
-                        #[cfg(target_os = "windows")]
-                        {
-                            tauri::async_runtime::spawn(async move {
-                                if let Ok(paths) =
-                                    tokio::task::spawn_blocking(crate::windows_dialogs::pick_files)
-                                        .await
-                                {
-                                    send_picked_files(
-                                        paths.into_iter().map(std::path::PathBuf::from).collect(),
-                                    );
-                                }
-                            });
-                        }
-                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        {
-                            crate::show_main_window(app);
-                        }
+                        open_send_file_dialog(app);
+                    }
+                    "drop_window" => {
+                        crate::drop_window::show_manual(app);
                     }
                     "open_files_dir" => {
                         let app = app.clone();
@@ -1074,7 +1090,9 @@ mod desktop {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use desktop::{on_transfer_progress, refresh_tray, refresh_tray_global, setup_tray};
+pub use desktop::{
+    on_transfer_progress, open_send_file_dialog, refresh_tray, refresh_tray_global, setup_tray,
+};
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn refresh_tray_global() {}

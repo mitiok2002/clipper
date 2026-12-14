@@ -26,6 +26,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
@@ -70,6 +71,7 @@ class ClipperSyncService : Service() {
         private const val EXTRA_TRANSFER_TAG = "transfer_tag"
         private const val FILES_CHANNEL_ID = "clipper_files"
         private const val TRANSFER_CHANNEL_ID = "clipper_transfer"
+        private const val TRANSFER_LIVE_CHANNEL_ID = "clipper_transfer_live"
         private const val TRANSFER_NOTIFY_MIN_BYTES = 1L * 1024 * 1024
         private const val SELF_CLIPBOARD_SUPPRESS_MS = 2000L
         private const val PREFS = "clipper"
@@ -202,6 +204,7 @@ class ClipperSyncService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     /** Addresses of the current default network; the core is told when they change. */
     @Volatile private var networkKey: String? = null
+    @Volatile private var liveIslandEnabled = true
     private val notifyNetworkChange = Runnable { sendJson(JSONObject().put("t", "network")) }
     private val transferNotifyLock = Any()
     private val lastTransferNotify = HashMap<String, Pair<Long, String>>()
@@ -443,8 +446,10 @@ class ClipperSyncService : Service() {
                 val target = msg.optString("target", "clipboard").ifBlank { "clipboard" }
                 val lang = msg.optString("lang", "system")
                 val theme = msg.optString("theme", "system").ifBlank { "system" }
+                val island = msg.optBoolean("island", true)
+                liveIslandEnabled = island
                 mainHandler.post {
-                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder target=$target theme=$theme")
+                    Log.i(TAG, "Screenshot settings: watch=$watch folder=$folder target=$target theme=$theme island=$island")
                     // Turning it on again is a fresh request: ask for access again.
                     if (watch && !watchScreenshots) askedForMedia = false
                     watchScreenshots = watch
@@ -584,17 +589,40 @@ class ClipperSyncService : Service() {
     }
 
     /**
+     * Avoids passing a mismatched MIME type (e.g. "text/plain" for `.md`), which
+     * causes Android MediaStore / DocumentsProvider to append an extra `.txt` suffix.
+     */
+    private fun resolveSafeMime(name: String, mime: String): String {
+        val trimmed = mime.trim()
+        if (trimmed.isEmpty() || trimmed.equals("application/octet-stream", ignoreCase = true)) {
+            return "application/octet-stream"
+        }
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) {
+            return "application/octet-stream"
+        }
+        val ext = name.substring(dot + 1).lowercase()
+        val expected = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        return if (expected != null && expected.equals(trimmed, ignoreCase = true)) {
+            trimmed
+        } else {
+            "application/octet-stream"
+        }
+    }
+
+    /**
      * Moves a received file from the app cache into Downloads/<folder> (Android 10+,
      * no storage permission needed for files we create). MediaStore renames on clashes.
      */
     private fun saveToDownloads(staged: File, name: String, mime: String, folder: String) {
+        val safeMime = resolveSafeMime(name, mime)
         if (folder.startsWith("content://")) {
             try {
                 if (!staged.exists()) return
                 val treeUri = Uri.parse(folder)
                 val docId = DocumentsContract.getTreeDocumentId(treeUri)
                 val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                val docUri = DocumentsContract.createDocument(contentResolver, parentDocUri, mime, name)
+                val docUri = DocumentsContract.createDocument(contentResolver, parentDocUri, safeMime, name)
                     ?: throw IllegalStateException("Document creation failed")
                 contentResolver.openOutputStream(docUri)?.use { out ->
                     staged.inputStream().use { it.copyTo(out) }
@@ -628,7 +656,7 @@ class ClipperSyncService : Service() {
             }
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$relRoot/$sub/")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -724,15 +752,19 @@ class ClipperSyncService : Service() {
             nm.cancel(tag, TRANSFER_NOTIFICATION_ID)
             return
         }
+        val useLiveUpdate = Build.VERSION.SDK_INT >= 36 && liveIslandEnabled
         val now = SystemClock.elapsedRealtime()
+        val isFirst: Boolean
         synchronized(transferNotifyLock) {
             val prev = lastTransferNotify[tag]
-            if (status == "active" && total in 1 until TRANSFER_NOTIFY_MIN_BYTES && prev == null) {
+            if (!useLiveUpdate && status == "active" && total in 1 until TRANSFER_NOTIFY_MIN_BYTES && prev == null) {
                 return
             }
-            if (prev != null && prev.second == status && now - prev.first < 500L) {
+            val throttleMs = if (useLiveUpdate) 350L else 500L
+            if (prev != null && prev.second == status && now - prev.first < throttleMs) {
                 return
             }
+            isFirst = prev == null
             lastTransferNotify[tag] = now to status
         }
 
@@ -760,17 +792,47 @@ class ClipperSyncService : Service() {
             val totalText = android.text.format.Formatter.formatShortFileSize(this, total)
             getString(R.string.transfer_progress, pct, doneText, totalText, device)
         }
-        val notification = NotificationCompat.Builder(this, TRANSFER_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setProgress(100, pct, status == "waiting" || total <= 0)
-            .setContentIntent(openApp)
-            .addAction(0, getString(R.string.transfer_cancel), cancelIntent)
-            .build()
+        val notification = if (Build.VERSION.SDK_INT >= 36 && useLiveUpdate) {
+            val indeterminate = status == "waiting" || total <= 0
+            val style = Notification.ProgressStyle()
+                .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(0xFF14B8A6.toInt()))
+                .setProgress(pct)
+                .setProgressIndeterminate(indeterminate)
+                .setStyledByProgress(true)
+            val built = Notification.Builder(this, TRANSFER_LIVE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_clipper)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setColorized(false)
+                .setShortCriticalText(if (status == "waiting") "…" else "$pct%")
+                .setStyle(style)
+                .addExtras(android.os.Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+                .setContentIntent(openApp)
+                .addAction(Notification.Action.Builder(null, getString(R.string.transfer_cancel), cancelIntent).build())
+                .build()
+            if (isFirst) {
+                Log.i(
+                    TAG,
+                    "Live update transfer: promotable=${built.hasPromotableCharacteristics()} canPost=${nm.canPostPromotedNotifications()}",
+                )
+            }
+            built
+        } else {
+            NotificationCompat.Builder(this, TRANSFER_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_clipper)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setProgress(100, pct, status == "waiting" || total <= 0)
+                .setContentIntent(openApp)
+                .addAction(0, getString(R.string.transfer_cancel), cancelIntent)
+                .build()
+        }
         try {
             nm.notify(tag, TRANSFER_NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
@@ -820,6 +882,18 @@ class ClipperSyncService : Service() {
             setShowBadge(false)
         }
         nm.createNotificationChannel(transferChannel)
+        if (Build.VERSION.SDK_INT >= 36) {
+            val liveChannel = NotificationChannel(
+                TRANSFER_LIVE_CHANNEL_ID,
+                getString(R.string.transfer_live_channel),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(liveChannel)
+        }
         val channel = NotificationChannel(CHANNEL_ID, "Clipboard sync", NotificationManager.IMPORTANCE_LOW).apply {
             description = "Keeps clipboard sync running in the background"
             setShowBadge(false)

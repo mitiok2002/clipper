@@ -154,6 +154,22 @@ export async function sendFiles(paths: string[]): Promise<number> {
   return invoke('send_files', { paths });
 }
 
+export async function showDropWindow(preview = false): Promise<void> {
+  return invoke('show_drop_window', { preview });
+}
+
+export async function hideDropWindow(): Promise<void> {
+  return invoke('hide_drop_window');
+}
+
+export async function setDropWindowBusy(busy: boolean): Promise<void> {
+  return invoke('set_drop_window_busy', { busy });
+}
+
+export async function pickAndSendFiles(): Promise<void> {
+  return invoke('pick_and_send_files');
+}
+
 export async function getFileOffers(): Promise<FileOfferPayload[]> {
   return invoke('get_file_offers');
 }

@@ -1,0 +1,355 @@
+html,
+body {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: #f8fafc;
+}
+
+#dropzone-root {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  display: flex;
+}
+
+html[data-pos='top'] #dropzone-root {
+  flex-direction: row;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+html[data-pos='bottom'] #dropzone-root {
+  flex-direction: row;
+  justify-content: center;
+  align-items: flex-end;
+}
+
+html[data-pos='left'] #dropzone-root {
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+html[data-pos='right'] #dropzone-root {
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+}
+
+.island-shell {
+  display: flex;
+}
+
+html[data-pos='top'] .island-shell {
+  flex-direction: row;
+  align-items: flex-start;
+}
+
+html[data-pos='bottom'] .island-shell {
+  flex-direction: row;
+  align-items: flex-end;
+}
+
+html[data-pos='left'] .island-shell {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+html[data-pos='right'] .island-shell {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.island-ear {
+  width: 10px;
+  height: 10px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.notch-body {
+  width: 244px;
+  background: #000000;
+  color: #f8fafc;
+  box-sizing: border-box;
+  transition:
+    min-height 0.18s ease,
+    box-shadow 0.16s ease;
+}
+
+html[data-pos='top'] .notch-body {
+  min-height: 60px;
+  border-radius: 0 0 14px 14px;
+  padding: 30px 12px 8px 12px;
+}
+
+html[data-pos='top'] .notch-body.is-sending {
+  min-height: 70px;
+  padding-bottom: 9px;
+}
+
+html[data-pos='bottom'] .notch-body {
+  min-height: 42px;
+  border-radius: 14px 14px 0 0;
+  padding: 9px 12px;
+}
+
+html[data-pos='bottom'] .notch-body.is-sending {
+  min-height: 52px;
+}
+
+.side-body {
+  width: 66px;
+  height: 168px;
+  background: #000000;
+  color: #f8fafc;
+  box-sizing: border-box;
+  padding: 12px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  transition: box-shadow 0.16s ease;
+}
+
+html[data-pos='left'] .side-body {
+  border-radius: 0 14px 14px 0;
+}
+
+html[data-pos='right'] .side-body {
+  border-radius: 14px 0 0 14px;
+}
+
+.notch-body.is-clickable,
+.side-body.is-clickable {
+  cursor: pointer;
+}
+
+.notch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.notch-row-sending {
+  min-height: 18px;
+}
+
+.notch-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.notch-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.notch-title {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.2;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.is-drag-over .notch-title {
+  color: #5eead4;
+  font-weight: 600;
+}
+
+.is-error .notch-title {
+  color: #fca5a5;
+}
+
+.notch-peer {
+  font-size: 11px;
+  line-height: 1.2;
+  color: rgba(248, 250, 252, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 78px;
+}
+
+.notch-pct,
+.side-pct {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+  line-height: 1.2;
+}
+
+.notch-close,
+.tiny-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: rgba(248, 250, 252, 0.45);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 1;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.notch-close {
+  width: 16px;
+  height: 16px;
+}
+
+.tiny-close {
+  width: 18px;
+  height: 18px;
+}
+
+.notch-close:hover,
+.tiny-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.notch-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  margin-top: 6px;
+  overflow: visible;
+}
+
+.notch-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #14b8a6, #2dd4bf);
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.65);
+  transition: width 0.14s ease-out;
+}
+
+.side-vtrack {
+  width: 4px;
+  height: 84px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: visible;
+}
+
+.side-vfill {
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(0deg, #14b8a6 0%, #2dd4bf 100%);
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.7);
+  transition: height 0.14s ease-out;
+}
+
+.side-vertical-cue {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: rgba(248, 250, 252, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 84px;
+}
+
+.side-vertical-cue.is-highlight {
+  color: #5eead4;
+  font-weight: 600;
+}
+
+.side-vertical-cue.is-error {
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.side-peer {
+  font-size: 10px;
+  line-height: 1.2;
+  color: rgba(248, 250, 252, 0.5);
+  max-width: 50px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.side-done-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.side-sending-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.island-icon {
+  flex-shrink: 0;
+  transition: transform 0.14s ease;
+}
+
+.is-drag-over .island-icon {
+  transform: scale(1.08);
+}
+
+.island-spinner {
+  flex-shrink: 0;
+  animation: island-spin 0.85s linear infinite;
+}
+
+@keyframes island-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notch-body,
+  .side-body,
+  .notch-fill,
+  .side-vfill,
+  .island-spinner {
+    animation: none !important;
+    transition: none !important;
+  }
+}

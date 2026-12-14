@@ -1,11 +1,5 @@
 import { store, type Toast, type UpdateState, type View } from './state/store';
-import {
-  eventManager,
-  onAccessibilityStatus,
-  onNavigate,
-  onUpdateProgress,
-  type FileOfferPayload,
-} from './api/events';
+import { eventManager, onAccessibilityStatus, onNavigate, onUpdateProgress, type FileOfferPayload } from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -29,6 +23,7 @@ import type {
   AppTheme,
   ClipboardEntry,
   DiscoveredPeer,
+  DropWindowPosition,
   ImageCompression,
   PairedPeer,
   ScreenLockMode,
@@ -232,6 +227,8 @@ class App {
           language: settings.language || 'system',
           theme: settings.theme || 'system',
           global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
+          drop_window_enabled: settings.drop_window_enabled ?? true,
+          drop_window_position: settings.drop_window_position || 'edge',
         };
         store.set('settings', normalizedSettings);
         setLanguage(normalizedSettings.language);
@@ -1356,6 +1353,42 @@ class App {
         return;
       }
 
+      if (target.id === 'drop-window-toggle') {
+        const checked = (target as HTMLInputElement).checked;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, drop_window_enabled: checked };
+        document.getElementById('drop-window-position-option')?.classList.toggle('hidden', !checked);
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          (target as HTMLInputElement).checked = oldSettings.drop_window_enabled;
+          document
+            .getElementById('drop-window-position-option')
+            ?.classList.toggle('hidden', !oldSettings.drop_window_enabled);
+        }
+        return;
+      }
+
+      if (target.id === 'drop-window-position-select') {
+        const select = target as HTMLSelectElement;
+        const value = select.value as DropWindowPosition;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, drop_window_position: value };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+          if (settings.drop_window_enabled) {
+            void commands.showDropWindow(true).catch(() => {});
+          }
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          select.value = oldSettings.drop_window_position || 'edge';
+        }
+        return;
+      }
+
       if (target.id === 'image-compression-select') {
         const select = target as HTMLSelectElement;
         const oldSettings = store.get('settings');
@@ -1688,6 +1721,8 @@ class App {
         theme: settings.theme || 'system',
         screen_lock_mode: screenLockInfo?.mode ?? settings.screen_lock_mode ?? 'off',
         global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
+        drop_window_enabled: settings.drop_window_enabled ?? true,
+        drop_window_position: settings.drop_window_position || 'edge',
       };
       store.set('deviceInfo', deviceInfo);
       store.set('settings', normalizedSettings);
@@ -1827,6 +1862,11 @@ class App {
       }
       document.getElementById('screenshot-options')?.classList.toggle('hidden', !settings.send_new_screenshots);
       document.getElementById('received-files-row')?.classList.toggle('hidden', !settings.accept_files);
+      document.getElementById('drop-window-position-option')?.classList.toggle('hidden', !settings.drop_window_enabled);
+      const dropWindowPosSelect = document.getElementById('drop-window-position-select') as HTMLSelectElement | null;
+      if (dropWindowPosSelect) {
+        dropWindowPosSelect.value = settings.drop_window_position || 'edge';
+      }
       document.getElementById('keep-history-images-option')?.classList.toggle('hidden', !settings.keep_history);
       const receivedFilesDisplay = document.getElementById('received-files-display');
       if (receivedFilesDisplay) {
@@ -2559,6 +2599,46 @@ class App {
                 <button type="button" id="btn-pick-received-files-dir" class="btn btn-secondary text-xs shrink-0" style="padding: 0.4rem 0.75rem; font-size: 0.75rem;">${t('settings.chooseFolder')}</button>
               </div>
             </div>
+            ${
+              isDesktop() || Boolean(deviceInfo?.liveUpdatesSupported)
+                ? `<div class="divider"></div>
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${isAndroid() ? t('settings.cameraIsland') : t('settings.dropWindow')}</span>
+                <span class="text-xs text-white/40">${
+                  isAndroid()
+                    ? t('settings.cameraIslandHint')
+                    : isMac()
+                      ? t('settings.dropWindowHintMac')
+                      : t('settings.dropWindowHintDesktop')
+                }</span>
+              </div>
+              <input
+                type="checkbox"
+                id="drop-window-toggle"
+                ${settings.drop_window_enabled ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
+            ${
+              isDesktop()
+                ? `<div id="drop-window-position-option" class="${settings.drop_window_enabled ? '' : 'hidden'}">
+              <div class="divider"></div>
+              <div class="flex items-center justify-between p-4 gap-3">
+                <div class="flex-1 min-w-0">
+                  <span class="text-sm text-white/70 block">${t('settings.dropWindowPosition')}</span>
+                </div>
+                <select id="drop-window-position-select" class="select select-compact shrink-0">
+                  <option value="left" ${(settings.drop_window_position || 'edge') === 'left' ? 'selected' : ''}>${t('settings.dropWindowPos.left')}</option>
+                  <option value="edge" ${(settings.drop_window_position || 'edge') === 'edge' ? 'selected' : ''}>${isMac() ? t('settings.dropWindowPos.topNotch') : t('settings.dropWindowPos.bottom')}</option>
+                  <option value="right" ${(settings.drop_window_position || 'edge') === 'right' ? 'selected' : ''}>${t('settings.dropWindowPos.right')}</option>
+                </select>
+              </div>
+            </div>`
+                : ''
+            }`
+                : ''
+            }
           </div>
         </div>
 
@@ -4324,7 +4404,12 @@ class App {
     if (!notes) return [];
     return notes
       .split(/\r?\n/)
-      .map((line) => line.trim().replace(/^[#\-*]+\s*/, '').trim())
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^[#\-*]+\s*/, '')
+          .trim(),
+      )
       .filter((line) => line.length > 0)
       .slice(0, 2);
   }
