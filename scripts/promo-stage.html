@@ -1098,8 +1098,153 @@
       }
 
       /* =====================================================================
-         Scene 4: macOS Desktop Send File -> Android Background Notification
+         Scene 4: macOS Drop Island -> Android 16+ Live Updates Camera Island
          ===================================================================== */
+      .s4-notch-wrap {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: flex-start;
+        z-index: 32;
+        pointer-events: none;
+      }
+      .s4-notch-ear {
+        width: 10px;
+        height: 10px;
+        display: block;
+        flex-shrink: 0;
+      }
+      .s4-notch-body {
+        width: 244px;
+        background: #000000;
+        border-radius: 0 0 14px 14px;
+        padding: 12px 12px 9px;
+        color: #f8fafc;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .s4-notch-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-height: 20px;
+      }
+      .s4-notch-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .s4-notch-right {
+        font-size: 11px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: rgba(248, 250, 252, 0.6);
+      }
+      .s4-notch-track {
+        width: 100%;
+        height: 3px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.16);
+        overflow: visible;
+      }
+      .s4-notch-fill {
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #14b8a6, #2dd4bf);
+        box-shadow: 0 0 8px rgba(45, 212, 191, 0.72);
+      }
+      .s4-finder-win {
+        position: absolute;
+        left: 42px;
+        right: 42px;
+        top: 96px;
+        bottom: 66px;
+        border-radius: 14px;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        box-shadow: 0 22px 50px rgba(0, 0, 0, 0.56);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        z-index: 10;
+      }
+      .s4-finder-bar {
+        height: 36px;
+        padding: 0 14px;
+        background: rgba(30, 41, 59, 0.9);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+        color: #cbd5e1;
+      }
+      .s4-finder-list {
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .s4-finder-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 12px;
+        border-radius: 9px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: #cbd5e1;
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .s4-finder-row.selected {
+        background: rgba(20, 184, 166, 0.18);
+        border: 1px solid rgba(45, 212, 191, 0.48);
+        color: #f8fafc;
+        font-weight: 600;
+      }
+      .s4-drag-ghost {
+        position: absolute;
+        z-index: 28;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 12px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.94);
+        border: 1.5px solid rgba(45, 212, 191, 0.7);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.58);
+        color: #f8fafc;
+        font-size: 11.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+      }
+      .s4-android-island {
+        position: absolute;
+        top: 6px;
+        left: 50%;
+        transform: translateX(-50%);
+        height: 24px;
+        border-radius: 9999px;
+        background: #000000;
+        border: 1px solid rgba(45, 212, 191, 0.35);
+        padding: 0 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        z-index: 25;
+        white-space: nowrap;
+      }
       .macos-wallpaper {
         flex: 1;
         position: relative;
@@ -2024,19 +2169,19 @@
         </div>
       </section>
 
-      <!-- SCENE 4: SEND FILE FROM MAC -> RECEIVE ON ANDROID (15.4 - 20.8s) -->
+      <!-- SCENE 4: DROP ISLAND ON MAC -> LIVE UPDATES ON ANDROID (15.4 - 20.8s) -->
       <section id="scene-4" class="scene">
         <div class="scene-header" id="s4-header">
           <div>
-            <h2 class="scene-title">Send a file from Mac. <span>Receive on Android.</span></h2>
-            <p class="scene-subtitle">Direct Wi-Fi transfer — saved straight to Downloads</p>
+            <h2 class="scene-title">Drag to the island. <span>Live on Mac &amp; Android.</span></h2>
+            <p class="scene-subtitle">macOS notch drop zone · Android 16+ Live Updates camera island</p>
           </div>
-          <div class="header-badge"><span class="header-dot"></span>Direct LAN Stream</div>
+          <div class="header-badge"><span class="header-dot"></span>Drop Island · Direct LAN</div>
         </div>
 
         <div class="devices-stage">
           <!-- Left: macOS Desktop -->
-          <div class="desktop-window left" id="s4-mac">
+          <div class="desktop-window left" id="s4-mac" style="position: relative">
             <div class="macos-menubar">
               <div class="menubar-left">
                 <span style="font-size: 15px"></span>
@@ -2044,7 +2189,6 @@
                 <span class="muted">File</span>
                 <span class="muted">Edit</span>
                 <span class="muted">View</span>
-                <span class="muted">Window</span>
               </div>
               <div class="menubar-right">
                 <div class="menubar-clipper-pill" id="s4-menubar-pill">
@@ -2056,51 +2200,73 @@
               </div>
             </div>
 
+            <!-- macOS Hardware Top Notch Drop Island (pure #000000 + concave ears, zero shadow/border) -->
+            <div id="s4-notch" class="s4-notch-wrap" style="opacity: 0; transform: translate(-50%, -18px)">
+              <svg class="s4-notch-ear" viewBox="0 0 10 10" fill="none">
+                <path d="M0 0 H10 V10 C10 4.477 5.523 0 0 0 Z" fill="#000000" />
+              </svg>
+              <div class="s4-notch-body">
+                <div class="s4-notch-row">
+                  <div class="s4-notch-left" id="s4-notch-left">
+                    <svg id="s4-notch-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    <span id="s4-notch-title">Drop files to send</span>
+                  </div>
+                  <div class="s4-notch-right" id="s4-notch-right">OnePlus 15</div>
+                </div>
+                <div id="s4-notch-track" class="s4-notch-track" style="display: none">
+                  <div id="s4-notch-fill" class="s4-notch-fill" style="width: 18%"></div>
+                </div>
+              </div>
+              <svg class="s4-notch-ear" viewBox="0 0 10 10" fill="none">
+                <path d="M10 0 H0 V10 C0 4.477 4.477 0 10 0 Z" fill="#000000" />
+              </svg>
+            </div>
+
             <div class="macos-wallpaper">
-              <!-- Clipper Menu Bar Dropdown (right side: x 366..634) -->
-              <div id="s4-dropdown" class="menubar-dropdown" style="opacity: 0">
-                <div class="menu-row">
-                  <span>Show Clipper</span>
-                  <span class="menu-shortcut">⇧⌘D</span>
+              <!-- Finder Window -->
+              <div class="s4-finder-win">
+                <div class="s4-finder-bar">
+                  <div style="display: flex; align-items: center; gap: 10px">
+                    <div class="macos-dots">
+                      <span class="macos-dot red"></span>
+                      <span class="macos-dot yellow"></span>
+                      <span class="macos-dot green"></span>
+                    </div>
+                    <span>Downloads</span>
+                  </div>
+                  <span style="font-size: 11px; color: #94a3b8">4 items</span>
                 </div>
-                <div id="s4-send-row" class="menu-row active">
-                  <span>Send File…</span>
-                  <span class="menu-shortcut">⌘O</span>
-                </div>
-                <div id="s4-file-chip" class="selected-file-chip" style="opacity: 0">
-                  <span>📄</span>
-                  <span>Presentation_Q4.pdf · 62.5 MB</span>
-                </div>
-                <div class="menu-sep"></div>
-                <div class="menu-row">
-                  <span style="display: inline-flex; align-items: center; gap: 6px; color: #34d399; font-weight: 600">
-                    <span class="status-dot"></span> OnePlus 15 · LAN
-                  </span>
+                <div class="s4-finder-list">
+                  <div class="s4-finder-row selected">
+                    <span>📄 Presentation_Q4.pdf</span>
+                    <span style="color: #5eead4; font-family: var(--font-mono); font-size: 11.5px">62.5 MB</span>
+                  </div>
+                  <div class="s4-finder-row">
+                    <span>📝 Release_Notes.md</span>
+                    <span style="color: #64748b; font-family: var(--font-mono); font-size: 11.5px">18 KB</span>
+                  </div>
+                  <div class="s4-finder-row">
+                    <span>🖼 Architecture_Diagram.png</span>
+                    <span style="color: #64748b; font-family: var(--font-mono); font-size: 11.5px">1.4 MB</span>
+                  </div>
+                  <div class="s4-finder-row">
+                    <span>📦 Assets_Bundle.zip</span>
+                    <span style="color: #64748b; font-family: var(--font-mono); font-size: 11.5px">24.8 MB</span>
+                  </div>
                 </div>
               </div>
 
-              <!-- Compact Desktop Transfer HUD (left side: x 24..356) -->
-              <div id="s4-hud" class="desktop-hud" style="opacity: 0">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
-                  <span style="font-size: 11px; font-weight: 700; color: #5eead4; text-transform: uppercase; letter-spacing: 0.06em">
-                    Sending to OnePlus 15
-                  </span>
-                  <span id="s4-hud-pct" style="font-family: var(--font-display); font-size: 20px; font-weight: 700; color: #2dd4bf">
-                    18%
-                  </span>
-                </div>
-                <div style="font-family: var(--font-display); font-size: 17px; font-weight: 700; color: #f8fafc">
-                  Presentation_Q4.pdf
-                </div>
-                <div id="s4-hud-sub" style="font-size: 12px; color: #94a3b8; margin-top: 3px">
-                  62.5 MB · 48 MB/s · LAN
-                </div>
-                <div class="progress-track-md">
-                  <div id="s4-hud-fill" class="progress-fill-md" style="width: 18%"></div>
-                </div>
-                <div style="font-family: var(--font-mono); font-size: 11px; color: #6ee7b7">
-                  AES-256-GCM · Direct Wi-Fi
-                </div>
+              <!-- Animated Drag Ghost + Pointer -->
+              <div id="s4-drag-ghost" class="s4-drag-ghost" style="left: 255px; top: 148px; opacity: 0">
+                <span>📄</span>
+                <span>Presentation_Q4.pdf</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" style="margin-left: 2px">
+                  <polygon points="4,2 4,19 9,15 13,22 16,20 12,13 18,13" />
+                </svg>
               </div>
 
               <!-- Subtle macOS Dock -->
@@ -2143,14 +2309,26 @@
             <span>48 MB/s · Encrypted</span>
           </div>
 
-          <!-- Right: Android Home/Lock Screen + Background Notification -->
+          <!-- Right: Android 16+ System Live Updates Camera Island + Notification -->
           <div class="phone-frame right" id="s4-phone">
             <div class="phone-screen">
               <div class="android-wallpaper">
-                <div class="phone-status">
-                  <span>09:41</span>
+                <div class="phone-status" style="position: relative">
+                  <span id="s4-phone-time">09:41</span>
                   <span class="phone-camera"></span>
-                  <span>Wi-Fi · 94%</span>
+                  <span id="s4-phone-stat">Wi-Fi · 94%</span>
+                </div>
+
+                <!-- System Android 16+ Live Updates Camera Island -->
+                <div id="s4-android-island" class="s4-android-island" style="opacity: 0">
+                  <span style="display: inline-flex; align-items: center; gap: 4px; color: #2dd4bf; font-size: 10.5px; font-weight: 700" id="s4-island-left">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="#2dd4bf">
+                      <path d="M15.5,4L20,8L15.5,12L15.5,9L4,9L4,7L15.5,7Z" />
+                      <path d="M8.5,20L4,16L8.5,12L8.5,15L20,15L20,17L8.5,17Z" />
+                    </svg>
+                  </span>
+                  <span class="phone-camera" style="border-color: rgba(255,255,255,0.22)"></span>
+                  <span id="s4-island-right" style="font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: #f8fafc">18%</span>
                 </div>
 
                 <!-- Lock Screen Clock (below notification area, zero overlap) -->
@@ -2159,12 +2337,12 @@
                   <div class="lock-date">Tue, Dec 10</div>
                 </div>
 
-                <!-- Native Android Notification Card -->
-                <div id="s4-notif" class="android-notif-card" style="top: 44px; opacity: 0">
+                <!-- Native Android 16+ ProgressStyle Notification Card -->
+                <div id="s4-notif" class="android-notif-card" style="top: 48px; opacity: 0">
                   <div class="notif-head">
                     <div class="notif-app">
                       <img class="clipper-icon" src="../clipper-app/src-tauri/icons/icon.png" alt="Clipper" />
-                      <span>Clipper</span>
+                      <span>Clipper · Live Update</span>
                     </div>
                     <span style="font-size: 10px; color: #94a3b8">now</span>
                   </div>
@@ -2186,7 +2364,7 @@
                   </div>
                 </div>
 
-                <div class="lock-quiet-pill">Receiving silently in background</div>
+                <div class="lock-quiet-pill">Android 16+ System Live Updates</div>
               </div>
             </div>
           </div>
@@ -2701,7 +2879,7 @@
         }
 
         // -------------------------------------------------------------------
-        // SCENE 4: 15.4 - 20.8s (Send file from Mac -> Receive on Android)
+        // SCENE 4: 15.4 - 20.8s (macOS Drop Island -> Android 16+ Live Updates Island)
         // -------------------------------------------------------------------
         const a4 = sceneAlpha(t, 15.28, 20.9, 0.28, 0.28);
         const s4 = $('scene-4');
@@ -2713,24 +2891,28 @@
           $('s4-mac').style.transform = `translateX(${lerp(-24, 0, enter).toFixed(2)}px)`;
           $('s4-phone').style.transform = `translateX(${lerp(24, 0, enter).toFixed(2)}px)`;
 
-          // 15.8 - 16.6s: Clipper Menu Bar dropdown opens with Send File... + selected chip
-          const dropIn = easeOutCubic(seg(t, 15.75, 16.05));
-          const dropOut = 1 - easeOutCubic(seg(t, 17.25, 17.55));
-          const dropAlpha = t < 15.75 ? 0 : Math.min(dropIn, dropOut);
-          $('s4-dropdown').style.opacity = dropAlpha.toFixed(4);
-          $('s4-dropdown').style.transform = `translateY(${lerp(-8, 0, dropIn).toFixed(2)}px)`;
+          // 15.75 - 16.75s: Drag ghost glides up from Finder toward the top Mac Drop Island
+          const dragIn = clamp01(seg(t, 15.75, 15.95));
+          const dragMove = easeInOutCubic(seg(t, 15.8, 16.72));
+          const dragOut = 1 - clamp01(seg(t, 16.65, 16.8));
+          const dragAlpha = t < 15.75 ? 0 : Math.min(dragIn, dragOut);
+          $('s4-drag-ghost').style.opacity = dragAlpha.toFixed(4);
+          $('s4-drag-ghost').style.left = `${lerp(220, 325, dragMove).toFixed(1)}px`;
+          $('s4-drag-ghost').style.top = `${lerp(136, 38, dragMove).toFixed(1)}px`;
 
-          const chipIn = easeOutCubic(seg(t, 16.05, 16.3));
-          $('s4-file-chip').style.opacity = chipIn.toFixed(4);
-          $('s4-send-row').style.transform = t >= 15.98 && t <= 16.22 ? 'scale(0.97)' : 'scale(1)';
+          // 15.8 - 20.8s: macOS pure-black Top Notch Island lifecycle
+          const notchIn = easeOutCubic(seg(t, 15.82, 16.12));
+          $('s4-notch').style.opacity = notchIn.toFixed(4);
+          $('s4-notch').style.transform = `translate(-50%, ${lerp(-18, 0, notchIn).toFixed(2)}px)`;
 
-          // 16.8 - 19.2s: Transfer progress 18% -> 100% (hits ~68% right at 18.2s)
+          // 16.75 - 19.15s: Transfer progress 18% -> 100%
           const progP = clamp01(seg(t, 16.75, 19.15));
           const pct = Math.round(lerp(18, 100, progP));
-          const isSending = t >= 16.75;
-          const isDone = pct >= 100;
+          const isHovering = t >= 16.35 && t < 16.75;
+          const isSending = t >= 16.75 && t < 19.15;
+          const isDone = t >= 19.15;
 
-          if (!isSending) {
+          if (!isSending && !isDone) {
             $('s4-menubar-pct').textContent = 'Ready';
           } else if (isDone) {
             $('s4-menubar-pct').textContent = '↑ 100%';
@@ -2738,15 +2920,34 @@
             $('s4-menubar-pct').textContent = `↑ ${pct}%`;
           }
 
-          // Compact Desktop HUD (16.65s -> 20.6s)
-          const hudIn = easeOutCubic(seg(t, 16.65, 17.0));
-          $('s4-hud').style.opacity = hudIn.toFixed(4);
-          $('s4-hud').style.transform = `translateY(${lerp(10, 0, hudIn).toFixed(2)}px)`;
-          $('s4-hud-pct').textContent = `${pct}%`;
-          $('s4-hud-fill').style.width = `${pct}%`;
-          $('s4-hud-sub').textContent = isDone
-            ? '62.5 MB · Sent to OnePlus 15'
-            : '62.5 MB · 48 MB/s · LAN';
+          if (isSending) {
+            $('s4-notch-track').style.display = 'block';
+            $('s4-notch-fill').style.width = `${pct}%`;
+            $('s4-notch-title').textContent = 'Sending…';
+            $('s4-notch-title').style.color = '#f8fafc';
+            $('s4-notch-right').textContent = `${pct}%`;
+            $('s4-notch-right').style.color = '#f8fafc';
+            $('s4-notch-icon').style.transform = `rotate(${Math.round((t - 16.75) * 360)}deg)`;
+          } else {
+            $('s4-notch-track').style.display = 'none';
+            $('s4-notch-icon').style.transform = isHovering ? 'scale(1.08)' : 'scale(1)';
+            if (isDone) {
+              $('s4-notch-title').textContent = '✓ Sent';
+              $('s4-notch-title').style.color = '#5eead4';
+              $('s4-notch-right').textContent = 'OnePlus 15';
+              $('s4-notch-right').style.color = 'rgba(248, 250, 252, 0.65)';
+            } else if (isHovering) {
+              $('s4-notch-title').textContent = 'Release to send';
+              $('s4-notch-title').style.color = '#5eead4';
+              $('s4-notch-right').textContent = '→ OnePlus 15';
+              $('s4-notch-right').style.color = 'rgba(248, 250, 252, 0.65)';
+            } else {
+              $('s4-notch-title').textContent = 'Drop files to send';
+              $('s4-notch-title').style.color = '#f8fafc';
+              $('s4-notch-right').textContent = 'OnePlus 15';
+              $('s4-notch-right').style.color = 'rgba(248, 250, 252, 0.58)';
+            }
+          }
 
           // 17.0 - 19.2s: Encrypted file stream pulses across gap
           const streamIn = clamp01(seg(t, 17.0, 17.25));
@@ -2761,6 +2962,21 @@
             el.setAttribute('cx', pt.x.toFixed(1));
             el.setAttribute('cy', pt.y.toFixed(1));
             el.setAttribute('opacity', streamAlpha.toFixed(3));
+          }
+
+          // Android 16+ System Camera Island (16.85s -> 20.1s)
+          const islIn = easeOutBack(seg(t, 16.85, 17.15));
+          const islOut = 1 - easeOutCubic(seg(t, 19.85, 20.15));
+          const islAlpha = t < 16.85 ? 0 : Math.min(clamp01(islIn), islOut);
+          $('s4-android-island').style.opacity = islAlpha.toFixed(4);
+          $('s4-android-island').style.transform = `translateX(-50%) scale(${lerp(0.82, 1, clamp01(islIn)).toFixed(3)})`;
+          $('s4-phone-stat').textContent = islAlpha > 0.25 ? '94%' : 'Wi-Fi · 94%';
+          if (t < 19.15) {
+            $('s4-island-right').textContent = `${pct}%`;
+            $('s4-island-right').style.color = '#f8fafc';
+          } else {
+            $('s4-island-right').textContent = '✓ Saved';
+            $('s4-island-right').style.color = '#5eead4';
           }
 
           // Android Notification Card (slides down 16.95s -> 17.3s, morphs at 19.2s)
