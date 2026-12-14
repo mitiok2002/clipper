@@ -2,6 +2,17 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.9.3] - 2026-12-14
+
+### Added
+
+- **Desktop File Drop Island (macOS & Windows):** Compact pure-black floating drop island (`244×60 px` top notch / `66×168 px` side shelves on macOS, `244×42 px` bottom / `66×168 px` side shelves on Windows) with 3 selectable screen edges in **Settings → Files**, live hover preview, horizontal or bottom-to-top vertical progress bar, cancel control, and manual **Drop Zone** Menu Bar / tray entry. On macOS it appears automatically on the screen under the cursor when dragging files (without requiring Accessibility or Input Monitoring permissions).
+- **Android 16+ Native Live Updates:** Uses the official Android 16+ **Live Updates** API (`Notification.ProgressStyle`, `setShortCriticalText`, and `POST_PROMOTED_NOTIFICATIONS`) on a silent default-importance channel so ongoing file transfers appear natively around the system camera island on Android 16+/17 devices (with an on/off toggle in **Settings → Files** visible only on Android 16+).
+
+### Fixed
+
+- **Preserve `.md` & `.log` Extensions on Android:** Removed `text/plain` MIME mapping for `.md` and `.log` in `guess_mime` and added `MimeTypeMap` mismatch sanitization in `ClipperSyncService` so Android `MediaStore` / `DocumentsProvider` no longer appends an extra `.txt` suffix when saving received files.
+
 ## [0.9.2] - 2026-12-11
 
 ### Added
@@ -34,6 +45,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
 
+[0.9.3]: https://github.com/mitiok2002/clipper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/mitiok2002/clipper/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/mitiok2002/clipper/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/mitiok2002/clipper/releases/tag/v0.9.0
