@@ -28,6 +28,16 @@ pub enum ScreenshotTarget {
     Both,
 }
 
+/// Screen edge where the floating file drop window docks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DropWindowPosition {
+    Left,
+    #[default]
+    Edge,
+    Right,
+}
+
 /// Application settings stored in settings.json.
 ///
 /// Note: This struct uses `#[serde(default)]` for backward compatibility.
@@ -96,6 +106,10 @@ pub struct AppSettings {
     /// Argon2id hash of the screen lock PIN ("salt_hex:hash_hex"). Never serialized to frontend.
     #[serde(skip_serializing)]
     pub screen_lock_pin_hash: Option<String>,
+    /// Show the floating drop zone window when dragging files (or open it manually from tray).
+    pub drop_window_enabled: bool,
+    /// Screen edge where the floating drop zone window appears.
+    pub drop_window_position: DropWindowPosition,
 }
 
 impl Default for AppSettings {
@@ -128,6 +142,8 @@ impl Default for AppSettings {
             global_shortcut: "CommandOrControl+Shift+D".to_string(),
             screen_lock_mode: ScreenLockMode::Off,
             screen_lock_pin_hash: None,
+            drop_window_enabled: true,
+            drop_window_position: DropWindowPosition::Edge,
         }
     }
 }
@@ -356,5 +372,32 @@ mod tests {
         let enabled: AppSettings =
             serde_json::from_str(r#"{"keep_history_images":true}"#).expect("deserialize enabled");
         assert!(enabled.keep_history_images);
+    }
+
+    #[test]
+    fn default_drop_window_settings_and_backward_compatible() {
+        let settings = AppSettings::default();
+        assert!(settings.drop_window_enabled);
+        assert_eq!(settings.drop_window_position, DropWindowPosition::Edge);
+
+        let old_json = r#"{"device_name":"TestDevice","auto_sync_enabled":true}"#;
+        let parsed: AppSettings = serde_json::from_str(old_json).expect("deserialize old settings");
+        assert!(parsed.drop_window_enabled);
+        assert_eq!(parsed.drop_window_position, DropWindowPosition::Edge);
+
+        let disabled_left: AppSettings = serde_json::from_str(
+            r#"{"drop_window_enabled":false,"drop_window_position":"left"}"#,
+        )
+        .expect("deserialize left drop window");
+        assert!(!disabled_left.drop_window_enabled);
+        assert_eq!(disabled_left.drop_window_position, DropWindowPosition::Left);
+
+        let edge: AppSettings =
+            serde_json::from_str(r#"{"drop_window_position":"edge"}"#).expect("deserialize edge");
+        assert_eq!(edge.drop_window_position, DropWindowPosition::Edge);
+
+        let right: AppSettings =
+            serde_json::from_str(r#"{"drop_window_position":"right"}"#).expect("deserialize right");
+        assert_eq!(right.drop_window_position, DropWindowPosition::Right);
     }
 }

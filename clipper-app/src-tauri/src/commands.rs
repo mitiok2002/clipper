@@ -17,6 +17,8 @@ use crate::storage::{save_settings, AppSettings, PairedPeer, ScreenLockMode};
 pub struct DeviceInfo {
     pub device_id: String,
     pub peer_id: Option<String>,
+    #[serde(rename = "liveUpdatesSupported")]
+    pub live_updates_supported: bool,
 }
 
 // Network commands
@@ -636,6 +638,12 @@ pub async fn update_settings(
 
     crate::tray::refresh_tray_global();
 
+    if !settings.drop_window_enabled {
+        crate::drop_window::hide_drop_window(&app_handle);
+    } else {
+        crate::drop_window::notify_state_changed(&app_handle);
+    }
+
     let device_method = load_auth_method().ok().flatten() == Some(AuthMethod::Device);
     if settings.remember_unlock != old_remember && !device_method {
         if settings.remember_unlock {
@@ -686,9 +694,15 @@ pub async fn get_device_info(state: State<'_, AppState>) -> Result<DeviceInfo> {
     let identity = state.device_identity.read().await;
 
     if let Some(ref id) = *identity {
+        #[cfg(target_os = "android")]
+        let live_updates_supported = crate::android_bridge::supports_live_updates();
+        #[cfg(not(target_os = "android"))]
+        let live_updates_supported = false;
+
         Ok(DeviceInfo {
             device_id: id.device_id.clone(),
             peer_id: None, // Will be set from network
+            live_updates_supported,
         })
     } else {
         Err(ClipperError::NotInitialized)
@@ -1253,6 +1267,7 @@ pub async fn lock_vault(app_handle: AppHandle, state: State<'_, AppState>) -> Re
     let _ = state.flush_all_to_vault().await;
     *state.vault_status.write().await = VaultStatus::Locked;
     let _ = app_handle.emit("vault-status", VaultStatus::Locked);
+    crate::drop_window::hide_drop_window(&app_handle);
     crate::tray::refresh_tray_global();
     info!("Window locked; sync keeps running");
     Ok(())
@@ -2031,4 +2046,47 @@ pub async fn install_update(
     crate::updater::install_update(&app_handle)
         .await
         .map_err(ClipperError::Network)
+}
+
+/// Show the floating file drop zone window (optionally as a brief preview).
+#[tauri::command]
+pub async fn show_drop_window(app_handle: AppHandle, preview: Option<bool>) -> Result<()> {
+    #[cfg(desktop)]
+    {
+        let is_preview = preview.unwrap_or(false);
+        crate::drop_window::show_drop_window(&app_handle, is_preview, !is_preview).await;
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app_handle, preview);
+    }
+    Ok(())
+}
+
+/// Hide the floating file drop zone window.
+#[tauri::command]
+pub async fn hide_drop_window(app_handle: AppHandle) -> Result<()> {
+    crate::drop_window::hide_drop_window(&app_handle);
+    Ok(())
+}
+
+/// Mark the drop zone as busy so auto-hide does not dismiss it mid-send.
+#[tauri::command]
+pub async fn set_drop_window_busy(busy: bool) -> Result<()> {
+    crate::drop_window::set_busy(busy);
+    Ok(())
+}
+
+/// Open the native file picker and send the chosen files to paired peers.
+#[tauri::command]
+pub async fn pick_and_send_files(app_handle: AppHandle) -> Result<()> {
+    #[cfg(desktop)]
+    {
+        crate::tray::open_send_file_dialog(&app_handle);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app_handle;
+    }
+    Ok(())
 }

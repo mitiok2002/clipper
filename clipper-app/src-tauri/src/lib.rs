@@ -2,6 +2,7 @@
 mod android_bridge;
 mod clipboard;
 mod commands;
+mod drop_window;
 mod error;
 mod files;
 mod network;
@@ -92,6 +93,9 @@ pub fn run() {
                 if let Err(e) = tray::setup_tray(&app_handle) {
                     error!("Failed to setup system tray: {}", e);
                 }
+
+                drop_window::init_drop_window(&app_handle);
+                drop_window::start_drag_monitor(app_handle.clone());
 
                 // Intercept window close to hide to tray instead of quitting
                 if let Some(window) = app.get_webview_window("main") {
@@ -220,6 +224,11 @@ pub fn run() {
             // In-app updates
             commands::check_for_update,
             commands::install_update,
+            // Floating file drop zone window
+            commands::show_drop_window,
+            commands::hide_drop_window,
+            commands::set_drop_window_busy,
+            commands::pick_and_send_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -824,6 +833,7 @@ pub fn lock_if_idle_expired<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> boo
 
     mark_window_active();
     let _ = app.emit("vault-status", VaultStatus::Locked);
+    drop_window::hide_drop_window(app);
     tray::refresh_tray_global();
     info!("Window auto-locked after idle period");
     true

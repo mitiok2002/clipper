@@ -31,6 +31,7 @@
     <string name="offer_decline">Отклонить</string>
     <string name="files_channel">Входящие файлы</string>
     <string name="transfer_channel">Передача файлов</string>
+    <string name="transfer_live_channel">Живые уведомления передачи</string>
     <string name="transfer_sending">Отправка: %1$s</string>
     <string name="transfer_receiving">Получение: %1$s</string>
     <string name="transfer_waiting">Ожидание %1$s…</string>

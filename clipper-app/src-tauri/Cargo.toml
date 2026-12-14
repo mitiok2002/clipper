@@ -15,7 +15,7 @@ tauri-build.workspace = true
 
 [dependencies]
 # Tauri
-tauri = { workspace = true, features = ["tray-icon", "image-png"] }
+tauri = { workspace = true, features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-opener.workspace = true
 tauri-plugin-process.workspace = true
 tauri-plugin-clipboard-manager.workspace = true
@@ -75,8 +75,8 @@ libc = "0.2"
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSOpenPanel", "NSSavePanel", "NSApplication"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSData", "NSDictionary", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSBitmapImageRep", "NSImageRep", "NSOpenPanel", "NSSavePanel", "NSApplication", "NSEvent", "NSScreen", "NSWindow", "NSColor"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSData", "NSDictionary", "NSURL", "NSGeometry"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

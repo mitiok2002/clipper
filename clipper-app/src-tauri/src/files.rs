@@ -27,7 +27,7 @@ pub fn guess_mime(name: &str) -> &'static str {
         Some("webp") => "image/webp",
         Some("heic") => "image/heic",
         Some("pdf") => "application/pdf",
-        Some("txt") | Some("md") | Some("log") => "text/plain",
+        Some("txt") => "text/plain",
         Some("csv") => "text/csv",
         Some("json") => "application/json",
         Some("zip") => "application/zip",
@@ -233,6 +233,9 @@ mod tests {
     fn mime_is_guessed_from_extension() {
         assert_eq!(guess_mime("Report.PDF"), "application/pdf");
         assert_eq!(guess_mime("Screenshot_1.jpg"), "image/jpeg");
+        assert_eq!(guess_mime("notes.txt"), "text/plain");
+        assert_eq!(guess_mime("README.md"), "application/octet-stream");
+        assert_eq!(guess_mime("app.log"), "application/octet-stream");
         assert_eq!(guess_mime("noext"), "application/octet-stream");
     }
 

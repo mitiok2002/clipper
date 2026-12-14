@@ -58,6 +58,8 @@ enum Message {
         lang: String,
         #[serde(default)]
         theme: String,
+        #[serde(default = "default_true")]
+        island: bool,
     },
     /// A short message the service shows as a toast (e.g. why a file was not sent).
     Notice { text: String },
@@ -306,6 +308,30 @@ pub fn accessibility_status() -> (bool, bool) {
     )
 }
 
+#[cfg(target_os = "android")]
+pub fn supports_live_updates() -> bool {
+    extern "C" {
+        fn __system_property_get(
+            name: *const std::ffi::c_char,
+            value: *mut std::ffi::c_char,
+        ) -> std::ffi::c_int;
+    }
+    let mut buf = [0u8; 92];
+    let len = unsafe {
+        __system_property_get(
+            b"ro.build.version.sdk\0".as_ptr() as *const std::ffi::c_char,
+            buf.as_mut_ptr() as *mut std::ffi::c_char,
+        )
+    };
+    if len <= 0 {
+        return false;
+    }
+    std::str::from_utf8(&buf[..len as usize])
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|sdk| sdk >= 36)
+}
+
 pub fn open_accessibility_settings() -> bool {
     send(Message::OpenAccessibility)
 }
@@ -408,6 +434,10 @@ pub fn media_folders() -> Vec<String> {
     MEDIA_FOLDERS.lock().unwrap().clone()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn config_message(settings: &AppSettings) -> Message {
     Message::Config {
         watch: settings.send_new_screenshots,
@@ -415,6 +445,7 @@ fn config_message(settings: &AppSettings) -> Message {
         target: settings.screenshot_target,
         lang: settings.language.clone(),
         theme: settings.theme.clone(),
+        island: settings.drop_window_enabled,
     }
 }
 
