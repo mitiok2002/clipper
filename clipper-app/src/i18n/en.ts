@@ -52,6 +52,9 @@ export const en = {
   'unit.paired.one': 'paired',
   'unit.paired.few': 'paired',
   'unit.paired.many': 'paired',
+  'unit.change.one': 'change',
+  'unit.change.few': 'changes',
+  'unit.change.many': 'changes',
 
   // Time & Network Status
   'time.justNow': 'Just now',
@@ -399,6 +402,17 @@ export const en = {
   'update.checkFailed': 'Could not check for updates: {error}',
   'update.installFailed': 'Update failed: {error}',
   'update.dismiss': 'Dismiss',
+  'update.whatsNewButton': "What's new",
+  'update.whatsNewAll': "What's new · all {count} →",
+  'update.whatsNewModalTitle': "What's new in v{version}",
+  'update.openGitHub': 'View on GitHub',
+  'update.later': 'Later',
+  'update.category.added': 'Added',
+  'update.category.changed': 'Changed',
+  'update.category.fixed': 'Fixed',
+  'update.category.security': 'Security',
+  'update.category.removed': 'Removed',
+  'update.category.other': 'Other',
 } as const;
 
 export type TranslationKey = keyof typeof en;

@@ -3,10 +3,20 @@ import { eventManager, onAccessibilityStatus, onNavigate, onUpdateProgress, type
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { icon, type IconName } from './components/icons';
 import { $, escapeHtml, formatTime, truncate } from './utils/dom';
 import { getErrorMessage } from './utils/error';
 import {
+  buildGitHubReleaseUrl,
+  formatInlineMarkdown,
+  formatReleaseDate,
+  parseReleaseNotes,
+  type ReleaseNoteCategory,
+  type ReleaseNoteItem,
+} from './utils/releaseNotes';
+import {
+  formatChangeUnit,
   formatDeviceUnit,
   formatFileGenUnit,
   formatFileUnit,
@@ -100,6 +110,7 @@ class App {
   private lightboxCleanup: (() => void) | null = null;
   private fileRecipientPickerCleanup: (() => void) | null = null;
   private unpairConfirmCleanup: (() => void) | null = null;
+  private releaseNotesModalCleanup: (() => void) | null = null;
   private resolvedReceivedFilesDir = '';
   private resolvedForRaw: string | null = null;
   private updatePhase: UpdateProgressPayload['phase'] | null = null;
@@ -623,6 +634,11 @@ class App {
 
       if (target.closest('#btn-install-update')) {
         void this.runInstallUpdate();
+        return;
+      }
+
+      if (target.closest('#btn-open-release-notes')) {
+        this.showReleaseNotesModal();
         return;
       }
 
@@ -2389,6 +2405,7 @@ class App {
     if (state.vaultStatus !== 'Unlocked') {
       this.fileRecipientPickerCleanup?.();
       this.unpairConfirmCleanup?.();
+      this.releaseNotesModalCleanup?.();
     }
 
     // Schedule post-render setup after DOM updates
@@ -4709,18 +4726,26 @@ class App {
     );
   }
 
-  private formatUpdateNotesLines(notes: string | null): string[] {
-    if (!notes) return [];
-    return notes
-      .split(/\r?\n/)
-      .map((line) =>
-        line
-          .trim()
-          .replace(/^[#\-*]+\s*/, '')
-          .trim(),
-      )
-      .filter((line) => line.length > 0)
-      .slice(0, 2);
+  private releaseCategoryLabel(category: ReleaseNoteCategory): string {
+    return t(`update.category.${category}`);
+  }
+
+  private renderReleaseNotesHighlights(items: ReleaseNoteItem[], maxCount: number, className = ''): string {
+    const visible = items.slice(0, maxCount);
+    if (visible.length === 0) return '';
+    return `
+      <ul class="release-notes-highlights${className ? ` ${className}` : ''}">
+        ${visible
+          .map(
+            (item) => `
+          <li class="release-notes-highlight-item">
+            <span class="release-cat-dot release-cat-dot--${item.category}" aria-hidden="true"></span>
+            <span class="truncate">${escapeHtml(item.title)}</span>
+          </li>`,
+          )
+          .join('')}
+      </ul>
+    `;
   }
 
   private renderUpdateProgress(updateState: UpdateState): string {
@@ -4762,10 +4787,13 @@ class App {
 
   private renderDashboardUpdateBannerContent(updateState: UpdateState): string {
     const { status, availableVersion, notes } = updateState;
-    const safeVersion = escapeHtml(availableVersion ?? '');
+    const safeVersion = escapeHtml((availableVersion ?? '').trim().replace(/^v/i, ''));
     const isBusy = status === 'downloading' || status === 'installing';
     const isPerm = status === 'permissionRequired';
-    const noteLines = !isBusy && !isPerm ? this.formatUpdateNotesLines(notes) : [];
+    const parsed = parseReleaseNotes(notes, availableVersion);
+    const hasNotes = parsed.flatItems.length > 0;
+    const highlightsHtml =
+      !isBusy && !isPerm && hasNotes ? this.renderReleaseNotesHighlights(parsed.flatItems, 2, 'mt-2') : '';
 
     return `
       <div class="flex items-start gap-3">
@@ -4787,7 +4815,7 @@ class App {
             >${icon('x', 14)}</button>`
             }
           </div>
-          ${noteLines.map((line) => `<p class="text-xs text-white/60 mt-1 line-clamp-1">${escapeHtml(line)}</p>`).join('')}
+          ${highlightsHtml}
           ${isPerm ? `<p class="text-xs text-amber-400 mt-1.5">${t('update.permissionHint')}</p>` : ''}
           ${isBusy ? this.renderUpdateProgress(updateState) : ''}
           ${
@@ -4800,6 +4828,16 @@ class App {
               class="btn btn-primary text-xs"
               style="padding: 0.45rem 0.85rem; font-size: 0.75rem;"
             >${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</button>
+            ${
+              hasNotes
+                ? `<button
+              type="button"
+              id="btn-open-release-notes"
+              class="btn btn-secondary text-xs"
+              style="padding: 0.45rem 0.85rem; font-size: 0.75rem;"
+            >${escapeHtml(t('update.whatsNewButton'))}</button>`
+                : ''
+            }
           </div>`
           }
         </div>
@@ -4808,8 +4846,8 @@ class App {
   }
 
   private renderSettingsUpdateSection(updateState: UpdateState): string {
-    const { status, availableVersion, notes, error } = updateState;
-    const safeVersion = escapeHtml(availableVersion ?? '');
+    const { status, availableVersion, notes, pubDate, error } = updateState;
+    const safeVersion = escapeHtml((availableVersion ?? '').trim().replace(/^v/i, ''));
 
     if (status === 'checking') {
       return `
@@ -4840,24 +4878,41 @@ class App {
 
     if (status === 'available' || status === 'permissionRequired') {
       const isPerm = status === 'permissionRequired';
-      const noteLines = !isPerm ? this.formatUpdateNotesLines(notes) : [];
+      const parsed = parseReleaseNotes(notes, availableVersion);
+      const formattedDate = formatReleaseDate(pubDate, getLocale());
+      const totalCount = parsed.flatItems.length;
       return `
-        <div class="flex items-start justify-between gap-3">
-          <div class="flex-1 min-w-0">
-            <p class="text-xs font-medium text-teal-400">${t('update.availableTitle', { version: safeVersion })}</p>
-            ${noteLines.map((line) => `<p class="text-xs text-white/50 mt-1 line-clamp-1">${escapeHtml(line)}</p>`).join('')}
-            ${isPerm ? `<p class="text-xs text-amber-400 mt-1">${t('update.permissionHint')}</p>` : ''}
-            ${!isPerm && error ? `<p class="text-xs text-red-400 mt-1">${escapeHtml(error)}</p>` : ''}
+        <div>
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full bg-teal-400 shrink-0" aria-hidden="true"></span>
+              <p class="text-xs font-semibold text-teal-400 truncate">${t('update.availableTitle', { version: safeVersion })}</p>
+            </div>
+            <button
+              type="button"
+              id="btn-install-update"
+              class="btn btn-primary text-xs shrink-0"
+              style="padding: 0.4rem 0.85rem; font-size: 0.75rem;"
+            >
+              ${icon('download', 13)}
+              <span>${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            id="btn-install-update"
-            class="btn btn-primary text-xs shrink-0"
-            style="padding: 0.4rem 0.85rem; font-size: 0.75rem;"
-          >
-            ${icon('download', 13)}
-            <span>${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</span>
-          </button>
+          ${!isPerm && totalCount > 0 ? this.renderReleaseNotesHighlights(parsed.flatItems, 3, 'mt-2.5') : ''}
+          ${
+            !isPerm && (totalCount > 0 || formattedDate)
+              ? `<div class="mt-2 flex items-center justify-between gap-2">
+            ${
+              totalCount > 0
+                ? `<button type="button" id="btn-open-release-notes" class="release-notes-link">${escapeHtml(t('update.whatsNewAll', { count: totalCount }))}</button>`
+                : '<span></span>'
+            }
+            ${formattedDate ? `<span class="text-[11px] text-white/40 shrink-0">${escapeHtml(formattedDate)}</span>` : ''}
+          </div>`
+              : ''
+          }
+          ${isPerm ? `<p class="text-xs text-amber-400 mt-2">${t('update.permissionHint')}</p>` : ''}
+          ${!isPerm && error ? `<p class="text-xs text-red-400 mt-2">${escapeHtml(error)}</p>` : ''}
         </div>
       `;
     }
@@ -4886,6 +4941,164 @@ class App {
     `;
   }
 
+  private renderReleaseNotesModalFooter(updateState: UpdateState): string {
+    const { status, error } = updateState;
+    const isBusy = status === 'downloading' || status === 'installing';
+    const isPerm = status === 'permissionRequired';
+
+    if (isBusy) {
+      return this.renderUpdateProgress(updateState);
+    }
+
+    return `
+      ${isPerm ? `<p class="text-xs text-amber-400 mb-2.5">${t('update.permissionHint')}</p>` : ''}
+      ${!isPerm && error ? `<p class="text-xs text-red-400 mb-2.5">${escapeHtml(error)}</p>` : ''}
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <button type="button" id="btn-release-notes-github" class="btn-ghost release-notes-github-btn">
+          <span>${escapeHtml(t('update.openGitHub'))}</span>
+          ${icon('externalLink', 12)}
+        </button>
+        <div class="flex items-center gap-2 ml-auto">
+          <button type="button" id="btn-release-notes-later" class="btn-secondary" style="padding: 0.45rem 0.9rem; font-size: 0.75rem;">
+            ${escapeHtml(t('update.later'))}
+          </button>
+          <button type="button" id="btn-release-notes-install" class="btn-primary" style="padding: 0.45rem 0.95rem; font-size: 0.75rem;">
+            ${icon('download', 13)}
+            <span>${isPerm ? t('update.retryInstallButton') : t('update.installButton')}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private showReleaseNotesModal(): void {
+    const updateState = store.get('updateState');
+    if (!updateState.availableVersion) return;
+
+    this.releaseNotesModalCleanup?.();
+    document.getElementById('release-notes-modal')?.remove();
+
+    const parsed = parseReleaseNotes(updateState.notes, updateState.availableVersion);
+    const formattedDate = formatReleaseDate(updateState.pubDate, getLocale());
+    const totalCount = parsed.flatItems.length;
+    const safeVersion = escapeHtml(updateState.availableVersion.trim().replace(/^v/i, ''));
+
+    const subtitleParts: string[] = [];
+    if (formattedDate) subtitleParts.push(formattedDate);
+    if (totalCount > 0) subtitleParts.push(`${totalCount} ${formatChangeUnit(totalCount)}`);
+    const subtitleHtml =
+      subtitleParts.length > 0
+        ? `<p class="text-xs text-white/50 mt-0.5">${escapeHtml(subtitleParts.join(' · '))}</p>`
+        : '';
+
+    const sectionsHtml = parsed.sections
+      .map(
+        (sec) => `
+        <section class="release-notes-section">
+          <div class="release-notes-section-head">
+            <span class="release-cat-badge release-cat-badge--${sec.category}">
+              <span class="release-cat-dot release-cat-dot--${sec.category}" aria-hidden="true"></span>
+              <span>${escapeHtml(this.releaseCategoryLabel(sec.category))}</span>
+              <span class="release-cat-count">(${sec.items.length})</span>
+            </span>
+          </div>
+          <div class="release-notes-items">
+            ${sec.items
+              .map(
+                (item) => `
+              <div class="release-notes-item-card">
+                <p class="release-notes-item-title">${escapeHtml(item.title)}</p>
+                ${item.description ? `<p class="release-notes-item-desc">${formatInlineMarkdown(item.description)}</p>` : ''}
+              </div>`,
+              )
+              .join('')}
+          </div>
+        </section>`,
+      )
+      .join('');
+
+    const modal = document.createElement('div');
+    modal.id = 'release-notes-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'release-notes-modal-title');
+
+    modal.innerHTML = `
+      <div class="modal-content release-notes-modal w-full max-w-lg overflow-hidden flex flex-col">
+        <div class="release-notes-modal-header">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="icon-container-teal shrink-0">
+              ${icon('sparkles', 17)}
+            </div>
+            <div class="min-w-0">
+              <h3 id="release-notes-modal-title" class="text-base font-semibold text-white font-display truncate">${t('update.whatsNewModalTitle', { version: safeVersion })}</h3>
+              ${subtitleHtml}
+            </div>
+          </div>
+          <button
+            type="button"
+            id="btn-release-notes-close"
+            class="lightbox-close-icon"
+            title="${escapeHtml(t('clipboard.closePreview'))}"
+            aria-label="${escapeHtml(t('clipboard.closePreview'))}"
+          >${icon('x', 16)}</button>
+        </div>
+        <div class="release-notes-modal-body">
+          ${sectionsHtml}
+        </div>
+        <div id="release-notes-modal-footer" class="release-notes-modal-footer">
+          ${this.renderReleaseNotesModalFooter(updateState)}
+        </div>
+      </div>
+    `;
+
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
+      modal.remove();
+      if (this.releaseNotesModalCleanup === close) {
+        this.releaseNotesModalCleanup = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    };
+
+    this.releaseNotesModalCleanup = close;
+    document.addEventListener('keydown', onKeyDown);
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        close();
+        return;
+      }
+      const target = e.target as HTMLElement;
+      if (target.closest('#btn-release-notes-close') || target.closest('#btn-release-notes-later')) {
+        close();
+        return;
+      }
+      if (target.closest('#btn-release-notes-github')) {
+        void openUrl(buildGitHubReleaseUrl(store.get('updateState').availableVersion)).catch((err) =>
+          console.warn('Failed to open release URL:', err),
+        );
+        return;
+      }
+      if (target.closest('#btn-release-notes-install')) {
+        void this.runInstallUpdate();
+      }
+    });
+
+    document.body.appendChild(modal);
+    modal.querySelector<HTMLButtonElement>('#btn-release-notes-close')?.focus();
+  }
+
   private updateUpdateUI(): void {
     if (store.get('vaultStatus') !== 'Unlocked') return;
     const updateState = store.get('updateState');
@@ -4908,6 +5121,19 @@ class App {
       const section = document.getElementById('settings-update-section');
       if (section && !isIOS()) {
         section.innerHTML = this.renderSettingsUpdateSection(updateState);
+      }
+    }
+
+    const modal = document.getElementById('release-notes-modal');
+    if (modal) {
+      const { status, availableVersion } = updateState;
+      if (!availableVersion || status === 'upToDate' || status === 'idle') {
+        this.releaseNotesModalCleanup?.();
+      } else {
+        const footer = document.getElementById('release-notes-modal-footer');
+        if (footer) {
+          footer.innerHTML = this.renderReleaseNotesModalFooter(updateState);
+        }
       }
     }
   }

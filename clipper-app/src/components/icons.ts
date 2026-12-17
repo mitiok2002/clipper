@@ -35,6 +35,8 @@ import {
   EyeOff,
   Sun,
   Moon,
+  Sparkles,
+  ExternalLink,
   createElement,
   type IconNode,
 } from 'lucide';
@@ -74,6 +76,8 @@ const iconMap: Record<string, IconNode> = {
   eyeOff: EyeOff,
   sun: Sun,
   moon: Moon,
+  sparkles: Sparkles,
+  externalLink: ExternalLink,
 };
 
 export type IconName = keyof typeof iconMap;

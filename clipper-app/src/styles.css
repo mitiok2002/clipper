@@ -1078,6 +1078,225 @@ select:focus-visible {
 }
 
 /* =============================================================================
+   Release Notes & What's New Modal
+   ============================================================================= */
+
+.release-notes-highlights {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.release-notes-highlight-item {
+  display: flex;
+  align-items: center;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.68);
+  min-width: 0;
+}
+
+.release-notes-highlight-item + .release-notes-highlight-item {
+  margin-top: 0.3125rem;
+}
+
+.release-notes-highlight-item > * + * {
+  margin-left: 0.5rem;
+}
+
+.release-cat-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.release-cat-dot--added {
+  background: #2dd4bf;
+}
+
+.release-cat-dot--changed {
+  background: #60a5fa;
+}
+
+.release-cat-dot--fixed {
+  background: #fb923c;
+}
+
+.release-cat-dot--security {
+  background: #4ade80;
+}
+
+.release-cat-dot--removed {
+  background: #f87171;
+}
+
+.release-cat-dot--other {
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.release-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  border: 1px solid transparent;
+}
+
+.release-cat-badge > * + * {
+  margin-left: 0.35rem;
+}
+
+.release-cat-badge--added {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.25);
+  color: #2dd4bf;
+}
+
+.release-cat-badge--changed {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(96, 165, 250, 0.25);
+  color: #60a5fa;
+}
+
+.release-cat-badge--fixed {
+  background: rgba(249, 115, 22, 0.14);
+  border-color: rgba(251, 146, 60, 0.25);
+  color: #fb923c;
+}
+
+.release-cat-badge--security {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(74, 222, 128, 0.25);
+  color: #4ade80;
+}
+
+.release-cat-badge--removed {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.25);
+  color: #f87171;
+}
+
+.release-cat-badge--other {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.release-cat-count {
+  opacity: 0.75;
+  font-weight: 500;
+}
+
+.release-notes-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #2dd4bf;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.release-notes-link:hover {
+  color: #5eead4;
+  text-decoration: underline;
+}
+
+.release-notes-modal {
+  max-height: 88vh;
+  padding: 0;
+}
+
+.release-notes-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.release-notes-modal-header > * + * {
+  margin-left: 0.75rem;
+}
+
+.release-notes-modal-body {
+  padding: 1rem 1.25rem;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+}
+
+.release-notes-section + .release-notes-section {
+  margin-top: 1rem;
+}
+
+.release-notes-section-head {
+  margin-bottom: 0.5rem;
+}
+
+.release-notes-items > * + * {
+  margin-top: 0.5rem;
+}
+
+.release-notes-item-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 0.75rem;
+  padding: 0.7rem 0.875rem;
+}
+
+.release-notes-item-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.95);
+  margin: 0;
+}
+
+.release-notes-item-desc {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.65);
+  margin: 0.3rem 0 0;
+  word-break: break-word;
+}
+
+.release-notes-code {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  padding: 0.08rem 0.32rem;
+  border-radius: 0.3rem;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #5eead4;
+}
+
+.release-notes-strong {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.release-notes-modal-footer {
+  padding: 0.875rem 1.25rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.release-notes-modal-footer > .mt-2\.5 {
+  margin-top: 0;
+}
+
+.release-notes-github-btn {
+  padding: 0.4rem 0.65rem;
+  font-size: 0.75rem;
+}
+
+/* =============================================================================
    Navigation (bottom bar)
    ============================================================================= */
 
@@ -2046,6 +2265,110 @@ nav,
 
 :root[data-theme='light'] .text-amber-400 {
   color: #d97706;
+}
+
+:root[data-theme='light'] .release-notes-highlight-item {
+  color: #475569;
+}
+
+:root[data-theme='light'] .release-cat-dot--added {
+  background: #0d9488;
+}
+
+:root[data-theme='light'] .release-cat-dot--changed {
+  background: #2563eb;
+}
+
+:root[data-theme='light'] .release-cat-dot--fixed {
+  background: #ea580c;
+}
+
+:root[data-theme='light'] .release-cat-dot--security {
+  background: #16a34a;
+}
+
+:root[data-theme='light'] .release-cat-dot--removed {
+  background: #dc2626;
+}
+
+:root[data-theme='light'] .release-cat-dot--other {
+  background: #64748b;
+}
+
+:root[data-theme='light'] .release-cat-badge--added {
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.22);
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .release-cat-badge--changed {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.22);
+  color: #2563eb;
+}
+
+:root[data-theme='light'] .release-cat-badge--fixed {
+  background: rgba(234, 88, 12, 0.1);
+  border-color: rgba(234, 88, 12, 0.22);
+  color: #ea580c;
+}
+
+:root[data-theme='light'] .release-cat-badge--security {
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(22, 163, 74, 0.22);
+  color: #16a34a;
+}
+
+:root[data-theme='light'] .release-cat-badge--removed {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.22);
+  color: #dc2626;
+}
+
+:root[data-theme='light'] .release-cat-badge--other {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #475569;
+}
+
+:root[data-theme='light'] .release-notes-link {
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .release-notes-link:hover {
+  color: #0f766e;
+}
+
+:root[data-theme='light'] .release-notes-modal-header {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .release-notes-item-card {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .release-notes-item-title {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .release-notes-item-desc {
+  color: #475569;
+}
+
+:root[data-theme='light'] .release-notes-code {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #0f766e;
+}
+
+:root[data-theme='light'] .release-notes-strong {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .release-notes-modal-footer {
+  border-top-color: rgba(15, 23, 42, 0.08);
+  background: #f8fafc;
 }
 
 /* =============================================================================

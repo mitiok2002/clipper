@@ -81,5 +81,9 @@ export function formatPairedUnit(count: number): string {
   return pluralForm(count, 'unit.paired.one', 'unit.paired.few', 'unit.paired.many');
 }
 
+export function formatChangeUnit(count: number): string {
+  return pluralForm(count, 'unit.change.one', 'unit.change.few', 'unit.change.many');
+}
+
 // Initialize active locale at module load from system language
 setLanguage('system');

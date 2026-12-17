@@ -54,6 +54,9 @@ export const ru: Record<TranslationKey, string> = {
   'unit.paired.one': 'связанное',
   'unit.paired.few': 'связанных',
   'unit.paired.many': 'связанных',
+  'unit.change.one': 'изменение',
+  'unit.change.few': 'изменения',
+  'unit.change.many': 'изменений',
 
   // Time & Network Status
   'time.justNow': 'Только что',
@@ -403,4 +406,15 @@ export const ru: Record<TranslationKey, string> = {
   'update.checkFailed': 'Не удалось проверить обновления: {error}',
   'update.installFailed': 'Ошибка обновления: {error}',
   'update.dismiss': 'Скрыть',
+  'update.whatsNewButton': 'Что нового',
+  'update.whatsNewAll': 'Что нового · все {count} →',
+  'update.whatsNewModalTitle': 'Что нового в v{version}',
+  'update.openGitHub': 'Открыть на GitHub',
+  'update.later': 'Позже',
+  'update.category.added': 'Новое',
+  'update.category.changed': 'Изменено',
+  'update.category.fixed': 'Исправлено',
+  'update.category.security': 'Безопасность',
+  'update.category.removed': 'Удалено',
+  'update.category.other': 'Прочее',
 } as const;
