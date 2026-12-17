@@ -2,6 +2,20 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.9.4] - 2026-12-17
+
+### Added
+
+- **Online-Only File Sending & Multi-Device Recipient Picker (macOS, Windows, Android):** Files now target only currently online paired devices; when 2+ paired devices are online, a checkbox picker on desktop (drop island, window drop, tray) and a multi-select dialog in Android Share Sheet let you pick exact recipients (1 online device sends immediately).
+- **Live Device Status & Unpair Confirmation:** Paired devices in the **Devices** tab now show real-time **Connected** / **Offline** indicators, online-first sorting, and an online count badge, while unpairing prompts for confirmation instead of removing immediately.
+- **1-Click File Received Actions (Desktop & Android):** Desktop shows a compact completion capsule on file arrival with **In Finder** / **In Folder** (primary) and **Open** buttons plus hover-pausing auto-dismiss; Android replaces brief save toasts with a high-priority system notification offering **Open** and **Downloads** actions.
+- **Upgraded Android 16+ Live Alerts:** Status-bar transfer capsule now shows compact device name + progress (`Mac · 68%`) with directional upload/download icons, and the expanded `Notification.ProgressStyle` card adds direction subtext, clean filename, and live ETA.
+
+### Fixed
+
+- **History Re-Copy Sync Across Devices:** Clicking **Copy** on any entry in Clipboard History (card, image lightbox, or desktop tray menu) now copies locally with echo suppression and syncs the entry to online paired devices while lifting it to the top of History.
+- **Android 9 & Legacy WebView Compatibility:** Added isolated Android 9 (`API 28`) screenshot scanning, legacy Downloads saving (`Download/Clipper`), `ProcessLifecycleOwner` initialization guard, and conditional `main-legacy.css` fallback for WebView 83 without affecting Android 10–17 or desktop.
+
 ## [0.9.3] - 2026-12-14
 
 ### Added
@@ -45,6 +59,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
 
+[0.9.4]: https://github.com/mitiok2002/clipper/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/mitiok2002/clipper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/mitiok2002/clipper/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/mitiok2002/clipper/compare/v0.9.0...v0.9.1
