@@ -11,6 +11,7 @@ import type {
   HistoryImagePreview,
   InstallUpdateResult,
   NetworkStatus,
+  OnlinePeer,
   PairedPeer,
   PairingSession,
   ScreenLockInfo,
@@ -149,9 +150,17 @@ export async function getHistoryImage(id: string): Promise<HistoryImagePreview |
   return invoke('get_history_image', { id });
 }
 
-/** Sends files from disk (dropped on the window) to paired devices; returns how many were sent. */
-export async function sendFiles(paths: string[]): Promise<number> {
-  return invoke('send_files', { paths });
+/** Sends files from disk (dropped on the window) to paired devices (or selected peer IDs); returns how many were sent. */
+export async function sendFiles(paths: string[], peerIds?: string[]): Promise<number> {
+  return invoke('send_files', peerIds ? { paths, peerIds } : { paths });
+}
+
+export async function getOnlinePeers(): Promise<OnlinePeer[]> {
+  return invoke('get_online_peers');
+}
+
+export async function openFileRecipientPicker(paths: string[]): Promise<void> {
+  return invoke('open_file_recipient_picker', { paths });
 }
 
 export async function showDropWindow(preview = false): Promise<void> {
@@ -168,6 +177,14 @@ export async function setDropWindowBusy(busy: boolean): Promise<void> {
 
 export async function pickAndSendFiles(): Promise<void> {
   return invoke('pick_and_send_files');
+}
+
+export async function openReceivedFile(path: string): Promise<void> {
+  return invoke('open_received_file', { path });
+}
+
+export async function revealReceivedFile(path: string): Promise<void> {
+  return invoke('reveal_received_file', { path });
 }
 
 export async function getFileOffers(): Promise<FileOfferPayload[]> {

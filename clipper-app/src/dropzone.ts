@@ -1,14 +1,22 @@
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import * as commands from './api/commands';
-import type { AppTheme, DropWindowPosition, DropzoneStatePayload, TransferProgress } from './api/types';
-import { setLanguage, t } from './i18n';
+import type {
+  AppTheme,
+  DropWindowPosition,
+  DropzoneReceivedFilePayload,
+  DropzoneStatePayload,
+  TransferProgress,
+} from './api/types';
+import { getLocale, setLanguage, t } from './i18n';
 import { applyTheme, getStoredTheme, initThemeListener } from './theme';
 import { escapeHtml } from './utils/dom';
 import { getErrorMessage } from './utils/error';
 
-type DropPhase = 'idle' | 'sending' | 'done' | 'error';
+type DropPhase = 'idle' | 'sending' | 'done' | 'error' | 'received';
 type ResolvedPos = 'top' | 'bottom' | 'left' | 'right';
+
+const RECEIVED_DISPLAY_MS = 7000;
 
 const rootEl = document.getElementById('dropzone-root');
 
@@ -20,6 +28,10 @@ let errorMessage: string | null = null;
 let hideTimer: ReturnType<typeof setTimeout> | null = null;
 let sendInFlight = false;
 let lastSentCount = 0;
+let receivedFile: DropzoneReceivedFilePayload | null = null;
+let receivedRemainingMs = RECEIVED_DISPLAY_MS;
+let receivedCountdownStartedAt: number | null = null;
+let isHoveringReceived = false;
 const transfers = new Map<string, TransferProgress>();
 
 function resolvePos(position: DropWindowPosition, platform: DropzoneStatePayload['platform']): ResolvedPos {
@@ -30,8 +42,26 @@ function resolvePos(position: DropWindowPosition, platform: DropzoneStatePayload
 }
 
 function getResolvedPos(): ResolvedPos {
+  if (phase === 'received' && receivedFile) {
+    return receivedFile.platform === 'macos' ? 'top' : 'bottom';
+  }
   if (!state) return 'top';
   return resolvePos(state.position, state.platform);
+}
+
+function formatFileSize(bytes: number): string {
+  const units = getLocale() === 'ru' ? ['Б', 'КБ', 'МБ', 'ГБ'] : ['B', 'KB', 'MB', 'GB'];
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return `0 ${units[0]}`;
+  }
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx++;
+  }
+  const decimals = unitIdx === 0 ? 0 : value >= 100 ? 0 : 1;
+  return `${value.toFixed(decimals)} ${units[unitIdx]}`;
 }
 
 function transferKey(progress: Pick<TransferProgress, 'id' | 'device'>): string {
@@ -79,8 +109,59 @@ function scheduleHide(delayMs: number): void {
   }, delayMs);
 }
 
+function clearReceivedState(): void {
+  receivedFile = null;
+  receivedRemainingMs = RECEIVED_DISPLAY_MS;
+  receivedCountdownStartedAt = null;
+  isHoveringReceived = false;
+}
+
+function startReceivedCountdown(): void {
+  clearHideTimer();
+  if (receivedRemainingMs <= 0) {
+    clearReceivedState();
+    if (phase === 'received') {
+      phase = 'idle';
+    }
+    void commands.hideDropWindow().catch(() => {});
+    return;
+  }
+  receivedCountdownStartedAt = Date.now();
+  hideTimer = setTimeout(() => {
+    hideTimer = null;
+    clearReceivedState();
+    if (phase === 'received') {
+      phase = 'idle';
+    }
+    void commands.hideDropWindow().catch(() => {});
+  }, receivedRemainingMs);
+}
+
+function pauseReceivedCountdown(): void {
+  if (phase !== 'received' || isHoveringReceived) return;
+  isHoveringReceived = true;
+  if (receivedCountdownStartedAt !== null) {
+    const elapsed = Date.now() - receivedCountdownStartedAt;
+    receivedRemainingMs = Math.max(0, receivedRemainingMs - elapsed);
+    receivedCountdownStartedAt = null;
+  }
+  clearHideTimer();
+  rootEl?.querySelector('.received-timer-fill')?.classList.add('is-paused');
+}
+
+function resumeReceivedCountdown(): void {
+  if (phase !== 'received' || !isHoveringReceived) return;
+  isHoveringReceived = false;
+  rootEl?.querySelector('.received-timer-fill')?.classList.remove('is-paused');
+  startReceivedCountdown();
+}
+
 function closeDropzone(): void {
   clearHideTimer();
+  clearReceivedState();
+  if (phase === 'received') {
+    phase = 'idle';
+  }
   void commands.setDropWindowBusy(false).catch(() => {});
   void commands.hideDropWindow().catch(() => {});
 }
@@ -109,7 +190,7 @@ function getPeerLabel(forHover = false): string {
   }
   if (state.preview) return t('dropzone.preview');
   if (state.manual) return t('dropzone.clickToPick');
-  return t('dropzone.toDevices', { count: state.pairedCount });
+  return t('dropzone.noOnlineShort');
 }
 
 function uploadSvg(size: number, color: string, strokeWidth: number): string {
@@ -144,6 +225,41 @@ function earPairHtml(pos: ResolvedPos): [string, string] {
 }
 
 function renderNotchContent(): string {
+  if (phase === 'received' && receivedFile) {
+    const title = t('dropzone.receivedTitle', { name: receivedFile.name });
+    const subtitle = `${formatFileSize(receivedFile.size)} · ← ${receivedFile.from}`;
+    const revealLabel =
+      receivedFile.platform === 'macos' ? t('dropzone.showInFinder') : t('dropzone.showInFolder');
+
+    return `
+      <div class="received-header">
+        <div class="received-check" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
+        <div class="received-meta">
+          <div class="received-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+          <div class="received-sub" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</div>
+        </div>
+        <button
+          type="button"
+          class="notch-close"
+          data-close
+          title="${escapeHtml(t('common.cancel'))}"
+          aria-label="${escapeHtml(t('common.cancel'))}"
+        >×</button>
+      </div>
+      <div class="received-actions">
+        <button type="button" class="received-btn-primary" data-reveal-received>${escapeHtml(revealLabel)}</button>
+        <button type="button" class="received-btn-secondary" data-open-received>${escapeHtml(t('dropzone.openFile'))}</button>
+      </div>
+      <div class="received-timer-track">
+        <div class="received-timer-fill${isHoveringReceived ? ' is-paused' : ''}"></div>
+      </div>
+    `;
+  }
+
   if (phase === 'sending') {
     const pct = computeAggregatePct();
     return `
@@ -274,6 +390,17 @@ function renderSideContent(): string {
   `;
 }
 
+function bindShelfHover(shelf: HTMLElement | null): void {
+  if (!shelf || shelf.dataset.hoverBound) return;
+  shelf.dataset.hoverBound = '1';
+  shelf.addEventListener('mouseenter', () => {
+    pauseReceivedCountdown();
+  });
+  shelf.addEventListener('mouseleave', () => {
+    resumeReceivedCountdown();
+  });
+}
+
 function render(): void {
   if (!rootEl) return;
 
@@ -283,6 +410,7 @@ function render(): void {
   const bodyClasses = [
     isSide ? 'side-body' : 'notch-body',
     phase === 'sending' ? 'is-sending' : '',
+    phase === 'received' ? 'is-received' : '',
     dragOver ? 'is-drag-over' : '',
     phase === 'done' ? 'is-done' : '',
     phase === 'error' ? 'is-error' : '',
@@ -297,6 +425,7 @@ function render(): void {
   if (existingShell && existingBody && existingShell.dataset.pos === pos) {
     existingBody.className = `island-body ${bodyClasses}`;
     existingBody.innerHTML = bodyHtml;
+    bindShelfHover(existingBody);
     return;
   }
 
@@ -308,6 +437,7 @@ function render(): void {
       ${earAfter}
     </div>
   `;
+  bindShelfHover(rootEl.querySelector<HTMLElement>('#drop-shelf'));
 }
 
 function settleTransfersIfFinished(): void {
@@ -349,13 +479,32 @@ async function handleDropPaths(paths: string[]): Promise<void> {
   transfers.clear();
   errorMessage = null;
   lastSentCount = 0;
-  phase = 'sending';
-  sendInFlight = true;
-  render();
 
   try {
     await commands.setDropWindowBusy(true);
-    lastSentCount = await commands.sendFiles(paths);
+    const onlinePeers = await commands.getOnlinePeers();
+    if (onlinePeers.length === 0) {
+      sendInFlight = false;
+      phase = 'error';
+      errorMessage = state?.pairedCount === 0 ? t('dropzone.noDevices') : t('dropzone.noOnlineDevices');
+      void commands.setDropWindowBusy(false).catch(() => {});
+      render();
+      scheduleHide(2400);
+      return;
+    }
+    if (onlinePeers.length >= 2) {
+      sendInFlight = false;
+      phase = 'idle';
+      void commands.setDropWindowBusy(false).catch(() => {});
+      await commands.openFileRecipientPicker(paths);
+      render();
+      return;
+    }
+
+    phase = 'sending';
+    sendInFlight = true;
+    render();
+    lastSentCount = await commands.sendFiles(paths, [onlinePeers[0].peerId]);
     sendInFlight = false;
     const active = await commands.getActiveTransfers().catch(() => [] as TransferProgress[]);
     for (const item of active) {
@@ -371,7 +520,13 @@ async function handleDropPaths(paths: string[]): Promise<void> {
   } catch (err) {
     sendInFlight = false;
     phase = 'error';
-    errorMessage = getErrorMessage(err);
+    const rawMsg = getErrorMessage(err);
+    errorMessage =
+      rawMsg === 'No paired devices are online right now'
+        ? state?.pairedCount === 0
+          ? t('dropzone.noDevices')
+          : t('dropzone.noOnlineDevices')
+        : rawMsg;
     void commands.setDropWindowBusy(false).catch(() => {});
     render();
     scheduleHide(2400);
@@ -388,6 +543,44 @@ async function init(): Promise<void> {
     const target = e.target as HTMLElement;
     if (target.closest('[data-close]')) {
       closeDropzone();
+      return;
+    }
+
+    if (target.closest('[data-open-received]')) {
+      if (!receivedFile) return;
+      const filePath = receivedFile.path;
+      clearHideTimer();
+      clearReceivedState();
+      void commands
+        .openReceivedFile(filePath)
+        .then(() => {
+          closeDropzone();
+        })
+        .catch((err) => {
+          phase = 'error';
+          errorMessage = getErrorMessage(err);
+          render();
+          scheduleHide(2400);
+        });
+      return;
+    }
+
+    if (target.closest('[data-reveal-received]')) {
+      if (!receivedFile) return;
+      const filePath = receivedFile.path;
+      clearHideTimer();
+      clearReceivedState();
+      void commands
+        .revealReceivedFile(filePath)
+        .then(() => {
+          closeDropzone();
+        })
+        .catch((err) => {
+          phase = 'error';
+          errorMessage = getErrorMessage(err);
+          render();
+          scheduleHide(2400);
+        });
       return;
     }
 
@@ -422,8 +615,14 @@ async function init(): Promise<void> {
 
     dragOver = false;
     clearHideTimer();
+    clearReceivedState();
 
-    if (phase === 'done' || phase === 'error' || (phase === 'sending' && !sendInFlight && !hasActiveOutgoing())) {
+    if (
+      phase === 'received' ||
+      phase === 'done' ||
+      phase === 'error' ||
+      (phase === 'sending' && !sendInFlight && !hasActiveOutgoing())
+    ) {
       phase = 'idle';
       errorMessage = null;
       lastSentCount = 0;
@@ -437,11 +636,32 @@ async function init(): Promise<void> {
     render();
   });
 
+  await listen<DropzoneReceivedFilePayload>('dropzone-file-received', (event) => {
+    const payload = event.payload;
+    clearHideTimer();
+    receivedFile = payload;
+    phase = 'received';
+    dragOver = false;
+    errorMessage = null;
+    receivedRemainingMs = RECEIVED_DISPLAY_MS;
+    receivedCountdownStartedAt = null;
+    isHoveringReceived = false;
+
+    currentThemeMode = payload.theme || 'system';
+    applyTheme(currentThemeMode);
+    setLanguage(payload.language || 'system');
+    document.documentElement.dataset.pos = payload.platform === 'macos' ? 'top' : 'bottom';
+
+    render();
+    startReceivedCountdown();
+  });
+
   await listen<TransferProgress>('transfer-progress', (event) => {
     const progress = event.payload;
     if (progress.direction !== 'send') return;
 
     if ((progress.status === 'active' || progress.status === 'waiting') && phase !== 'sending') {
+      clearReceivedState();
       phase = 'sending';
       errorMessage = null;
       clearHideTimer();
@@ -456,13 +676,19 @@ async function init(): Promise<void> {
     }
 
     settleTransfersIfFinished();
-    render();
+    if (phase !== 'received') {
+      render();
+    }
   });
 
   await getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
     if (payload.type === 'enter' || payload.type === 'over') {
       clearHideTimer();
+      if (phase === 'received') {
+        clearReceivedState();
+        phase = 'idle';
+      }
       if (!dragOver) {
         dragOver = true;
         render();

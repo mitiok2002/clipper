@@ -4,9 +4,60 @@
 //! machine helpers (compiled and unit-tested on all targets), plus the desktop
 //! runtime for the transparent always-on-top `"dropzone"` window.
 
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
 use serde::Serialize;
 
 use crate::storage::DropWindowPosition;
+
+const MAX_RECENT_RECEIVED_PATHS: usize = 32;
+
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+static RECENT_RECEIVED_PATHS: LazyLock<Mutex<VecDeque<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+fn paths_match(a: &Path, b: &Path, b_canon: Option<&PathBuf>) -> bool {
+    if a == b {
+        return true;
+    }
+    if let Some(bc) = b_canon {
+        if let Ok(ac) = std::fs::canonicalize(a) {
+            return &ac == bc;
+        }
+    }
+    false
+}
+
+/// Records a recently received file path (capped at 32 entries) so desktop
+/// open/reveal commands only operate on files actually received by Clipper.
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+pub fn record_received_path(path: &Path) {
+    let stored = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon = std::fs::canonicalize(path).ok();
+    let mut guard = RECENT_RECEIVED_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|existing| !paths_match(existing, path, canon.as_ref()));
+    if guard.len() >= MAX_RECENT_RECEIVED_PATHS {
+        guard.pop_front();
+    }
+    guard.push_back(stored);
+}
+
+/// Returns whether `path` matches a recently received file (canonicalizing when possible).
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+pub fn is_recent_received_path(path: &Path) -> bool {
+    let canon = std::fs::canonicalize(path).ok();
+    let guard = RECENT_RECEIVED_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .any(|existing| paths_match(existing, path, canon.as_ref()))
+}
 
 /// Payload emitted to the `"dropzone"` webview whenever its state updates.
 #[cfg_attr(not(any(test, desktop)), allow(dead_code))]
@@ -22,6 +73,20 @@ pub struct DropzoneStatePayload {
     pub vault_unlocked: bool,
     pub preview: bool,
     pub manual: bool,
+}
+
+/// Payload emitted to the `"dropzone"` webview when a received file finishes saving.
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropzoneReceivedFilePayload {
+    pub name: String,
+    pub path: String,
+    pub from: String,
+    pub size: u64,
+    pub platform: &'static str,
+    pub theme: String,
+    pub language: String,
 }
 
 /// Logical/Cocoa rectangle used for drop-window placement math.
@@ -103,6 +168,43 @@ pub fn compute_top_left_position(position: DropWindowPosition, work_area: RectF)
     }
 }
 
+/// Returns the `(width, height)` in logical points for the received-file completion capsule
+/// (340px body + 10px ears × 2; 30px top notch clearance + 94px content on macOS).
+#[cfg_attr(not(any(test, desktop)), allow(dead_code))]
+pub fn received_window_size(is_macos: bool) -> (f64, f64) {
+    if is_macos {
+        (360.0, 124.0)
+    } else {
+        (360.0, 98.0)
+    }
+}
+
+/// Computes the target Cocoa frame (origin at bottom-left, y increasing upward)
+/// for the received-file completion capsule horizontally centered at the top edge.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn compute_received_macos_frame(screen_frame: RectF) -> RectF {
+    let (w, h) = received_window_size(true);
+    RectF {
+        x: screen_frame.x + (screen_frame.width - w) / 2.0,
+        y: screen_frame.y + screen_frame.height - h,
+        width: w,
+        height: h,
+    }
+}
+
+/// Computes the target top-left logical position and size (Windows/Linux)
+/// for the received-file completion capsule horizontally centered at the bottom edge.
+#[cfg_attr(not(any(test, all(desktop, not(target_os = "macos")))), allow(dead_code))]
+pub fn compute_received_top_left_frame(work_area: RectF) -> RectF {
+    let (w, h) = received_window_size(false);
+    RectF {
+        x: work_area.x + (work_area.width - w) / 2.0,
+        y: work_area.y + work_area.height - h,
+        width: w,
+        height: h,
+    }
+}
+
 /// State transition produced by `DragTriggerState::update`.
 #[cfg_attr(not(any(test, desktop)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,14 +271,17 @@ impl DragTriggerState {
 
 #[cfg(desktop)]
 mod desktop {
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tauri::{AppHandle, Emitter, Manager, Runtime};
     use tracing::warn;
 
     #[cfg(not(target_os = "macos"))]
-    use super::compute_top_left_position;
+    use super::{compute_received_top_left_frame, compute_top_left_position};
+    #[cfg(target_os = "macos")]
+    use super::{compute_macos_cocoa_frame, compute_received_macos_frame};
     use super::{
-        compute_macos_cocoa_frame, DragTransition, DragTriggerState, DropzoneStatePayload, RectF,
+        DragTransition, DragTriggerState, DropzoneReceivedFilePayload, DropzoneStatePayload, RectF,
     };
     use crate::storage::DropWindowPosition;
     use crate::vault::VaultStatus;
@@ -187,6 +292,7 @@ mod desktop {
     static PREVIEW_ACTIVE: AtomicBool = AtomicBool::new(false);
     static DROP_BUSY: AtomicBool = AtomicBool::new(false);
     static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static RECEIVED_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
     static PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
     static HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -264,7 +370,10 @@ mod desktop {
     }
 
     #[cfg(target_os = "macos")]
-    async fn position_and_show_window(app: &AppHandle, position: DropWindowPosition) {
+    async fn position_and_show_macos_with<F>(app: &AppHandle, compute: F)
+    where
+        F: FnOnce(RectF, RectF) -> RectF + Send + 'static,
+    {
         let app_for_main = app.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         if app
@@ -300,8 +409,7 @@ mod desktop {
                                 if let Some(screen) = screen {
                                     let sf = screen.frame();
                                     let vf = screen.visibleFrame();
-                                    let target = compute_macos_cocoa_frame(
-                                        position,
+                                    let target = compute(
                                         RectF {
                                             x: sf.origin.x,
                                             y: sf.origin.y,
@@ -338,8 +446,19 @@ mod desktop {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     async fn position_and_show_window(app: &AppHandle, position: DropWindowPosition) {
+        position_and_show_macos_with(app, move |sf, vf| {
+            compute_macos_cocoa_frame(position, sf, vf)
+        })
+        .await;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn position_and_show_top_left_with<F>(app: &AppHandle, compute: F)
+    where
+        F: FnOnce(RectF) -> RectF,
+    {
         let Some(window) = app.get_webview_window(DROPZONE_WINDOW_LABEL) else {
             return;
         };
@@ -369,7 +488,7 @@ mod desktop {
                 width: f64::from(wa.size.width) / scale,
                 height: f64::from(wa.size.height) / scale,
             };
-            let rect = compute_top_left_position(position, work_area);
+            let rect = compute(work_area);
             let dx = (rect.x - work_area.x) * scale;
             let dy = (rect.y - work_area.y) * scale;
             let _ = window.set_size(tauri::LogicalSize::new(rect.width, rect.height));
@@ -379,6 +498,11 @@ mod desktop {
             ));
         }
         let _ = window.show();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn position_and_show_window(app: &AppHandle, position: DropWindowPosition) {
+        position_and_show_top_left_with(app, |wa| compute_top_left_position(position, wa));
     }
 
     /// Creates the hidden floating `"dropzone"` webview window if it does not exist yet.
@@ -442,6 +566,7 @@ mod desktop {
     pub async fn show_drop_window(app: &AppHandle, preview: bool, manual: bool) {
         init_drop_window(app);
 
+        RECEIVED_TOAST_ACTIVE.store(false, Ordering::SeqCst);
         MANUAL_OPEN.store(manual, Ordering::SeqCst);
         PREVIEW_ACTIVE.store(preview, Ordering::SeqCst);
         HIDE_GEN.fetch_add(1, Ordering::SeqCst);
@@ -459,11 +584,61 @@ mod desktop {
                     && !DROP_BUSY.load(Ordering::SeqCst)
                     && !MANUAL_OPEN.load(Ordering::SeqCst)
                     && !DRAG_ACTIVE.load(Ordering::SeqCst)
+                    && !RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst)
                 {
                     hide_drop_window(&app_clone);
                 }
             });
         }
+    }
+
+    /// Shows the received-file completion capsule if no drag or send session is active.
+    pub fn show_received_file(
+        app: &AppHandle,
+        name: String,
+        path: String,
+        from: String,
+        size: u64,
+    ) {
+        super::record_received_path(Path::new(&path));
+        if DRAG_ACTIVE.load(Ordering::SeqCst) || DROP_BUSY.load(Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if DRAG_ACTIVE.load(Ordering::SeqCst) || DROP_BUSY.load(Ordering::SeqCst) {
+                return;
+            }
+            init_drop_window(&app);
+
+            RECEIVED_TOAST_ACTIVE.store(true, Ordering::SeqCst);
+            MANUAL_OPEN.store(false, Ordering::SeqCst);
+            PREVIEW_ACTIVE.store(false, Ordering::SeqCst);
+            PREVIEW_GEN.fetch_add(1, Ordering::SeqCst);
+            HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+
+            let (theme, language) = {
+                let state = crate::sync_core::state();
+                let settings = state.settings.read().await;
+                (settings.theme.clone(), settings.language.clone())
+            };
+
+            #[cfg(target_os = "macos")]
+            position_and_show_macos_with(&app, |sf, _vf| compute_received_macos_frame(sf)).await;
+            #[cfg(not(target_os = "macos"))]
+            position_and_show_top_left_with(&app, compute_received_top_left_frame);
+
+            let payload = DropzoneReceivedFilePayload {
+                name,
+                path,
+                from,
+                size,
+                platform: current_platform(),
+                theme,
+                language,
+            };
+            let _ = app.emit_to(DROPZONE_WINDOW_LABEL, "dropzone-file-received", &payload);
+        });
     }
 
     /// Opens the drop window manually (e.g. from the system tray menu).
@@ -479,6 +654,7 @@ mod desktop {
         MANUAL_OPEN.store(false, Ordering::SeqCst);
         PREVIEW_ACTIVE.store(false, Ordering::SeqCst);
         DROP_BUSY.store(false, Ordering::SeqCst);
+        RECEIVED_TOAST_ACTIVE.store(false, Ordering::SeqCst);
         PREVIEW_GEN.fetch_add(1, Ordering::SeqCst);
         HIDE_GEN.fetch_add(1, Ordering::SeqCst);
 
@@ -515,6 +691,9 @@ mod desktop {
 
     /// Refreshes the drop zone payload (and repositioning) if it is currently visible.
     pub fn notify_state_changed(app: &AppHandle) {
+        if RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst) {
+            return;
+        }
         let is_visible = app
             .get_webview_window(DROPZONE_WINDOW_LABEL)
             .is_some_and(|w| w.is_visible().unwrap_or(false));
@@ -523,6 +702,9 @@ mod desktop {
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
+            if RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst) {
+                return;
+            }
             let manual = MANUAL_OPEN.load(Ordering::SeqCst);
             let preview = PREVIEW_ACTIVE.load(Ordering::SeqCst);
             let payload = build_state_payload(preview, manual).await;
@@ -553,6 +735,7 @@ mod desktop {
                         if DRAG_ACTIVE.swap(false, Ordering::SeqCst)
                             && !DROP_BUSY.load(Ordering::SeqCst)
                             && !MANUAL_OPEN.load(Ordering::SeqCst)
+                            && !RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst)
                         {
                             hide_drop_window(&app);
                         }
@@ -609,6 +792,7 @@ mod desktop {
                             DRAG_ACTIVE.store(false, Ordering::SeqCst);
                             if !DROP_BUSY.load(Ordering::SeqCst)
                                 && !MANUAL_OPEN.load(Ordering::SeqCst)
+                                && !RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst)
                             {
                                 let hide_gen = HIDE_GEN.load(Ordering::SeqCst);
                                 let app_clone = app.clone();
@@ -618,6 +802,7 @@ mod desktop {
                                         && !DROP_BUSY.load(Ordering::SeqCst)
                                         && !MANUAL_OPEN.load(Ordering::SeqCst)
                                         && !DRAG_ACTIVE.load(Ordering::SeqCst)
+                                        && !RECEIVED_TOAST_ACTIVE.load(Ordering::SeqCst)
                                     {
                                         hide_drop_window(&app_clone);
                                     }
@@ -639,7 +824,7 @@ mod desktop {
 #[cfg(desktop)]
 pub use desktop::{
     hide_drop_window, init_drop_window, notify_state_changed, set_busy, show_drop_window,
-    show_manual, start_drag_monitor,
+    show_manual, show_received_file, start_drag_monitor,
 };
 
 #[cfg(not(desktop))]
@@ -650,6 +835,17 @@ pub fn set_busy(_busy: bool) {}
 
 #[cfg(not(desktop))]
 pub fn notify_state_changed(_app: &tauri::AppHandle) {}
+
+#[cfg(not(desktop))]
+pub fn show_received_file(
+    _app: &tauri::AppHandle,
+    _name: String,
+    path: String,
+    _from: String,
+    _size: u64,
+) {
+    record_received_path(Path::new(&path));
+}
 
 #[cfg(test)]
 mod tests {
@@ -846,5 +1042,73 @@ mod tests {
         assert_eq!(state.update(true, 21, Some(true)), DragTransition::Started);
         assert!(state.active);
         assert_eq!(state.update(false, 21, None), DragTransition::Ended);
+    }
+
+    #[test]
+    fn received_macos_frame_centers_at_top_edge() {
+        let screen = RectF {
+            x: -1920.0,
+            y: 120.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        assert_eq!(
+            compute_received_macos_frame(screen),
+            RectF {
+                x: -1920.0 + (1920.0 - 360.0) / 2.0,
+                y: 120.0 + 1080.0 - 124.0,
+                width: 360.0,
+                height: 124.0,
+            }
+        );
+    }
+
+    #[test]
+    fn received_top_left_frame_centers_at_bottom_edge() {
+        let work_area = RectF {
+            x: 100.0,
+            y: 40.0,
+            width: 1920.0,
+            height: 1000.0,
+        };
+        assert_eq!(
+            compute_received_top_left_frame(work_area),
+            RectF {
+                x: 100.0 + (1920.0 - 360.0) / 2.0,
+                y: 40.0 + 1000.0 - 98.0,
+                width: 360.0,
+                height: 98.0,
+            }
+        );
+    }
+
+    #[test]
+    fn recent_received_paths_matches_and_evicts_oldest() {
+        let dir = std::env::temp_dir().join(format!("clipper-recent-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"ok").unwrap();
+
+        let alias = dir.join(".").join("sample.txt");
+        record_received_path(&file);
+        assert!(is_recent_received_path(&file));
+        assert!(is_recent_received_path(&alias));
+
+        let mut synthetic = Vec::new();
+        for i in 0..33 {
+            let p = PathBuf::from(format!("/nonexistent/clipper-evict-{i}"));
+            record_received_path(&p);
+            synthetic.push(p);
+        }
+
+        // Recording 33 distinct entries must evict the 32-entry older ones (including `file` and `synthetic[0]`).
+        assert!(!is_recent_received_path(&file));
+        assert!(!is_recent_received_path(&synthetic[0]));
+        for p in &synthetic[1..] {
+            assert!(is_recent_received_path(p));
+        }
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

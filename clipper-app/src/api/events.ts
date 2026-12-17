@@ -5,7 +5,9 @@ import type {
   ClipboardEntry,
   ClipboardSendFailedPayload,
   DiscoveredPeer,
+  FileRecipientPickerPayload,
   NetworkStatus,
+  OnlinePeer,
   PairingCompletePayload,
   PairingFailedPayload,
   PairingPinPayload,
@@ -48,6 +50,7 @@ interface EventListeners {
   peerDiscovered: EventHandler<DiscoveredPeer>[];
   peerLost: EventHandler<string>[];
   peerNameUpdated: EventHandler<PeerNameUpdatedPayload>[];
+  onlinePeersChanged: EventHandler<OnlinePeer[]>[];
   pairingRequest: EventHandler<PairingRequestPayload>[];
   pairingPin: EventHandler<PairingPinPayload>[];
   pairingComplete: EventHandler<PairingCompletePayload>[];
@@ -63,6 +66,8 @@ interface EventListeners {
   settingsChanged: EventHandler<SettingsChangedPayload>[];
   fileReceived: EventHandler<FileReceivedPayload>[];
   fileOffer: EventHandler<FileOfferPayload>[];
+  pickFileRecipients: EventHandler<FileRecipientPickerPayload>[];
+  fileSendError: EventHandler<string>[];
   transferProgress: EventHandler<TransferProgress>[];
   updateProgress: EventHandler<UpdateProgressPayload>[];
 }
@@ -73,6 +78,7 @@ class EventManager {
     peerDiscovered: [],
     peerLost: [],
     peerNameUpdated: [],
+    onlinePeersChanged: [],
     pairingRequest: [],
     pairingPin: [],
     pairingComplete: [],
@@ -88,6 +94,8 @@ class EventManager {
     settingsChanged: [],
     fileReceived: [],
     fileOffer: [],
+    pickFileRecipients: [],
+    fileSendError: [],
     transferProgress: [],
     updateProgress: [],
   };
@@ -107,6 +115,9 @@ class EventManager {
       }),
       listen<PeerNameUpdatedPayload>('peer-name-updated', (e) => {
         this.listeners.peerNameUpdated.forEach((fn) => fn(e.payload));
+      }),
+      listen<OnlinePeer[]>('online-peers-changed', (e) => {
+        this.listeners.onlinePeersChanged.forEach((fn) => fn(e.payload));
       }),
       listen<PairingRequestPayload>('pairing-request', (e) => {
         this.listeners.pairingRequest.forEach((fn) => fn(e.payload));
@@ -152,6 +163,12 @@ class EventManager {
       }),
       listen<FileOfferPayload>('file-offer', (e) => {
         this.listeners.fileOffer.forEach((fn) => fn(e.payload));
+      }),
+      listen<FileRecipientPickerPayload>('pick-file-recipients', (e) => {
+        this.listeners.pickFileRecipients.forEach((fn) => fn(e.payload));
+      }),
+      listen<string>('file-send-error', (e) => {
+        this.listeners.fileSendError.forEach((fn) => fn(e.payload));
       }),
       listen<TransferProgress>('transfer-progress', (e) => {
         this.listeners.transferProgress.forEach((fn) => fn(e.payload));

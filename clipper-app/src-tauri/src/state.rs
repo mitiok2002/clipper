@@ -71,6 +71,9 @@ pub struct AppState {
     pub vault_manager: Arc<RwLock<Option<VaultManager>>>,
     /// Running clipboard monitor, kept so locking the vault can stop it.
     pub clipboard_monitor: Arc<RwLock<Option<Arc<crate::clipboard::ClipboardMonitor>>>>,
+    /// Channel for pushing explicit local clipboard actions (e.g. re-copying from history)
+    /// into the broadcast pipeline.
+    pub clipboard_tx: Arc<RwLock<Option<mpsc::Sender<crate::clipboard::ClipboardChange>>>>,
 
     // =========================================================================
     // Connection Management State
@@ -289,6 +292,7 @@ impl AppState {
             vault_status: Arc::new(RwLock::new(VaultStatus::NotSetup)), // Vault starts as not setup
             vault_manager: Arc::new(RwLock::new(None)), // No vault manager until unlocked
             clipboard_monitor: Arc::new(RwLock::new(None)), // Set when services start
+            clipboard_tx: Arc::new(RwLock::new(None)),
 
             // Connection management
             reconnect_in_progress: Arc::new(AtomicBool::new(false)),

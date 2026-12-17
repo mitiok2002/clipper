@@ -50,6 +50,7 @@ export interface AppState {
   // Peers
   discoveredPeers: DiscoveredPeer[];
   pairedPeers: PairedPeer[];
+  onlinePeerIds: string[];
 
   // Clipboard
   clipboardHistory: ClipboardEntry[];
@@ -120,6 +121,7 @@ class Store {
       networkStatus: 'Disconnected',
       discoveredPeers: [],
       pairedPeers: [],
+      onlinePeerIds: [],
       clipboardHistory: [],
       activePairingSession: null,
       currentView: 'dashboard',
@@ -321,6 +323,7 @@ class Store {
 
   removePairedPeer(peerId: string): void {
     this.update('pairedPeers', (peers) => peers.filter((p) => p.peer_id !== peerId));
+    this.update('onlinePeerIds', (ids) => ids.filter((id) => id !== peerId));
   }
 
   updatePeerName(peerId: string, deviceName: string): void {

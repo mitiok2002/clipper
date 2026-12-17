@@ -25,6 +25,7 @@ import type {
   DiscoveredPeer,
   DropWindowPosition,
   ImageCompression,
+  OnlinePeer,
   PairedPeer,
   ScreenLockMode,
   ScreenshotTarget,
@@ -97,6 +98,8 @@ class App {
   private pairingTimeout: ReturnType<typeof setTimeout> | null = null; // Pairing timeout
   private shortcutRecordingCleanup: (() => void) | null = null;
   private lightboxCleanup: (() => void) | null = null;
+  private fileRecipientPickerCleanup: (() => void) | null = null;
+  private unpairConfirmCleanup: (() => void) | null = null;
   private resolvedReceivedFilesDir = '';
   private resolvedForRaw: string | null = null;
   private updatePhase: UpdateProgressPayload['phase'] | null = null;
@@ -445,12 +448,9 @@ class App {
       if (unpairEl) {
         const peerId = unpairEl.getAttribute('data-unpair');
         if (peerId) {
-          try {
-            await commands.removePairedPeer(peerId);
-            store.removePairedPeer(peerId);
-            store.addToast(t('toast.deviceUnpaired'), 'success');
-          } catch (error) {
-            store.addToast(t('toast.unpairFailed', { error: getErrorMessage(error) }), 'error');
+          const peer = store.get('pairedPeers').find((p) => p.peer_id === peerId);
+          if (peer) {
+            this.showUnpairConfirmation(peer, store.get('onlinePeerIds').includes(peerId));
           }
         }
         return;
@@ -497,6 +497,7 @@ class App {
 
           // Atomically replace discovered peers with backend's current state
           store.set('discoveredPeers', result.discovered_peers);
+          await this.refreshOnlinePeers();
 
           if (result.discovered_peers.length > 0) {
             const count = result.discovered_peers.length;
@@ -1499,6 +1500,13 @@ class App {
       store.updatePeerName(payload.peerId, payload.deviceName);
     });
 
+    eventManager.on('onlinePeersChanged', (peers) => {
+      store.set(
+        'onlinePeerIds',
+        peers.map((p) => p.peerId),
+      );
+    });
+
     eventManager.on('clipboardReceived', (entry) => {
       store.addClipboardEntry(entry);
       store.addToast(t('toast.clipboardReceived', { device: entry.origin_device_name }), 'success');
@@ -1513,6 +1521,14 @@ class App {
       .getFileOffers()
       .then((offers) => offers.forEach(showFileOffer))
       .catch(() => {});
+
+    eventManager.on('pickFileRecipients', (payload) => {
+      this.showFileRecipientPicker(payload.paths, payload.peers);
+    });
+
+    eventManager.on('fileSendError', (msg) => {
+      store.addToast(msg === 'No paired devices are online right now' ? t('drop.noOnlineDevices') : msg, 'error', 4000);
+    });
 
     eventManager.on('fileReceived', (payload) => {
       store.addToast(
@@ -1698,17 +1714,26 @@ class App {
 
   private async loadInitialData(): Promise<void> {
     try {
-      const [deviceInfo, settings, pairedPeers, discoveredPeers, clipboardHistory, screenLockInfo, activeTransfers] =
-        await Promise.all([
-          commands.getDeviceInfo(),
-          commands.getSettings(),
-          commands.getPairedPeers(),
-          commands.getDiscoveredPeers(),
-          commands.getClipboardHistory(),
-          commands.getScreenLockInfo().catch(() => null),
-          commands.getActiveTransfers().catch(() => [] as TransferProgress[]),
-          this.refreshAccessibilityStatus(),
-        ]);
+      const [
+        deviceInfo,
+        settings,
+        pairedPeers,
+        discoveredPeers,
+        onlinePeers,
+        clipboardHistory,
+        screenLockInfo,
+        activeTransfers,
+      ] = await Promise.all([
+        commands.getDeviceInfo(),
+        commands.getSettings(),
+        commands.getPairedPeers(),
+        commands.getDiscoveredPeers(),
+        commands.getOnlinePeers().catch(() => [] as OnlinePeer[]),
+        commands.getClipboardHistory(),
+        commands.getScreenLockInfo().catch(() => null),
+        commands.getActiveTransfers().catch(() => [] as TransferProgress[]),
+        this.refreshAccessibilityStatus(),
+      ]);
 
       if (screenLockInfo) {
         store.set('biometricAvailable', screenLockInfo.biometric_available);
@@ -1733,6 +1758,10 @@ class App {
       store.set('vaultAuthMethod', await commands.getVaultAuthMethod().catch(() => null));
       store.set('pairedPeers', pairedPeers);
       store.set('discoveredPeers', discoveredPeers);
+      store.set(
+        'onlinePeerIds',
+        onlinePeers.map((p) => p.peerId),
+      );
       store.set('clipboardHistory', clipboardHistory);
       store.setActiveTransfers(activeTransfers);
       void this.refreshResolvedReceivedFilesDir();
@@ -1744,9 +1773,22 @@ class App {
     }
   }
 
+  private async refreshOnlinePeers(): Promise<void> {
+    try {
+      const peers = await commands.getOnlinePeers();
+      store.set(
+        'onlinePeerIds',
+        peers.map((p) => p.peerId),
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
   private async loadPairedPeers(): Promise<void> {
     const peers = await commands.getPairedPeers();
     store.set('pairedPeers', peers);
+    void this.refreshOnlinePeers();
   }
 
   private async refreshAccessibilityStatus(): Promise<void> {
@@ -1768,7 +1810,9 @@ class App {
 
   private setupStateSubscriptions(): void {
     store.subscribe('currentView', (view) => {
-      if (view === 'settings') {
+      if (view === 'peers') {
+        void this.refreshOnlinePeers();
+      } else if (view === 'settings') {
         void this.refreshScreenLockInfo();
         void this.refreshResolvedReceivedFilesDir();
       }
@@ -1776,6 +1820,7 @@ class App {
     });
     store.subscribe('discoveredPeers', () => this.renderPeersList());
     store.subscribe('pairedPeers', () => this.renderPeersList());
+    store.subscribe('onlinePeerIds', () => this.renderPeersList());
     store.subscribe('clipboardHistory', () => this.renderClipboardHistory());
     store.subscribe('transfers', () => this.renderActiveTransfers());
     store.subscribe('updateState', () => this.updateUpdateUI());
@@ -1981,6 +2026,245 @@ class App {
     `;
   }
 
+  private async dispatchSendFiles(paths: string[], peerIds?: string[]): Promise<void> {
+    const count = paths.length;
+    store.addToast(
+      count === 1 ? t('drop.sendingSingle') : t('drop.sendingMultiple', { count, unit: formatFileGenUnit(count) }),
+      'info',
+    );
+    try {
+      const sent = await commands.sendFiles(paths, peerIds);
+      store.addToast(
+        sent === count
+          ? t('drop.sentAll', { count: sent, unit: formatFileUnit(sent) })
+          : t('drop.sentPartial', { sent, total: count, unit: formatFileGenUnit(count) }),
+        sent === count ? 'success' : 'error',
+      );
+    } catch (error) {
+      const msg = getErrorMessage(error);
+      store.addToast(msg === 'No paired devices are online right now' ? t('drop.noOnlineDevices') : msg, 'error', 5000);
+    }
+  }
+
+  private showFileRecipientPicker(paths: string[], peers: OnlinePeer[]): void {
+    this.fileRecipientPickerCleanup?.();
+    document.getElementById('file-recipient-picker-modal')?.remove();
+
+    if (peers.length === 0) {
+      store.addToast(t('drop.noOnlineDevices'), 'error', 4000);
+      return;
+    }
+    if (paths.length === 0) return;
+
+    const subtitle =
+      paths.length === 1
+        ? t('drop.chooseDevicesSubtitleSingle', {
+            name:
+              paths[0]
+                .split(/[/\\]/)
+                .filter((p) => p.length > 0)
+                .pop() || paths[0],
+          })
+        : t('drop.chooseDevicesSubtitleMultiple', {
+            count: paths.length,
+            unit: formatFileGenUnit(paths.length),
+          });
+
+    const modal = document.createElement('div');
+    modal.id = 'file-recipient-picker-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'file-recipient-picker-title');
+
+    modal.innerHTML = `
+      <div class="modal-content p-5 max-w-sm w-full">
+        <div class="flex items-center gap-3 mb-4">
+          <div class="icon-container-teal shrink-0">
+            ${icon('upload', 18)}
+          </div>
+          <div class="min-w-0 flex-1">
+            <h3 id="file-recipient-picker-title" class="text-base font-semibold text-white font-display">${escapeHtml(t('drop.chooseDevicesTitle'))}</h3>
+            <p class="text-xs text-white/50 truncate" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</p>
+          </div>
+        </div>
+        <div class="space-y-2 max-h-60 overflow-y-auto mb-3">
+          ${peers
+            .map(
+              (peer) => `
+            <label class="flex items-center gap-3 p-3 rounded-xl bg-white/5 border border-white/10 cursor-pointer hover:bg-white/10 transition-colors">
+              <input type="checkbox" class="checkbox" data-picker-peer value="${escapeHtml(peer.peerId)}" checked />
+              <span class="w-2 h-2 rounded-full bg-green-400 shrink-0"></span>
+              <span class="text-sm font-medium text-white truncate flex-1">${escapeHtml(peer.deviceName)}</span>
+            </label>
+          `,
+            )
+            .join('')}
+        </div>
+        <p id="file-recipient-picker-hint" class="text-xs text-amber-400 mb-3 hidden">${escapeHtml(t('drop.selectAtLeastOne'))}</p>
+        <div class="flex gap-3">
+          <button type="button" id="btn-file-picker-cancel" class="btn-secondary flex-1 py-2.5">${escapeHtml(t('common.cancel'))}</button>
+          <button type="button" id="btn-file-picker-send" class="btn-primary flex-1 py-2.5 disabled:opacity-45 disabled:cursor-not-allowed disabled:transform-none">${escapeHtml(t('drop.sendToCount', { count: peers.length }))}</button>
+        </div>
+      </div>
+    `;
+
+    const checkboxes = Array.from(modal.querySelectorAll<HTMLInputElement>('input[data-picker-peer]'));
+    const cancelBtn = modal.querySelector<HTMLButtonElement>('#btn-file-picker-cancel');
+    const sendBtn = modal.querySelector<HTMLButtonElement>('#btn-file-picker-send');
+    const hintEl = modal.querySelector<HTMLElement>('#file-recipient-picker-hint');
+
+    const getSelectedPeerIds = (): string[] => checkboxes.filter((cb) => cb.checked).map((cb) => cb.value);
+
+    const syncState = () => {
+      const selectedCount = getSelectedPeerIds().length;
+      if (sendBtn) {
+        sendBtn.textContent = t('drop.sendToCount', { count: selectedCount });
+        sendBtn.disabled = selectedCount === 0;
+      }
+      if (hintEl) {
+        hintEl.classList.toggle('hidden', selectedCount > 0);
+      }
+    };
+
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
+      modal.remove();
+      if (this.fileRecipientPickerCleanup === close) {
+        this.fileRecipientPickerCleanup = null;
+      }
+    };
+
+    const submit = () => {
+      const selectedPeerIds = getSelectedPeerIds();
+      if (selectedPeerIds.length === 0) return;
+      close();
+      void this.dispatchSendFiles(paths, selectedPeerIds);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      } else if (e.key === 'Enter') {
+        if (document.activeElement === cancelBtn) return;
+        if (getSelectedPeerIds().length > 0) {
+          e.preventDefault();
+          submit();
+        }
+      }
+    };
+
+    this.fileRecipientPickerCleanup = close;
+    document.addEventListener('keydown', onKeyDown);
+
+    checkboxes.forEach((cb) => cb.addEventListener('change', syncState));
+    cancelBtn?.addEventListener('click', close);
+    sendBtn?.addEventListener('click', submit);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        close();
+      }
+    });
+
+    document.body.appendChild(modal);
+    sendBtn?.focus();
+  }
+
+  private showUnpairConfirmation(peer: PairedPeer, isOnline: boolean): void {
+    this.unpairConfirmCleanup?.();
+    document.getElementById('unpair-confirm-modal')?.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'unpair-confirm-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'unpair-confirm-title');
+
+    const statusText = isOnline ? t('peers.unpairConfirmStatusOnline') : t('peers.unpairConfirmStatusOffline');
+
+    modal.innerHTML = `
+      <div class="modal-content p-5 max-w-sm w-full">
+        <div class="flex items-center gap-3 mb-3">
+          <div class="icon-container-red shrink-0">
+            ${icon('unlink', 18)}
+          </div>
+          <div class="min-w-0 flex-1">
+            <h3 id="unpair-confirm-title" class="text-base font-semibold text-white font-display truncate">${t('peers.unpairConfirmTitle', { device: escapeHtml(peer.device_name) })}</h3>
+            <p class="inline-flex items-center gap-1.5 text-xs ${isOnline ? 'peer-status-text-online' : 'peer-status-text-offline'} mt-0.5">
+              <span class="peer-status-dot ${isOnline ? 'peer-status-dot-online' : 'peer-status-dot-offline'}"></span>
+              <span>${escapeHtml(statusText)}</span>
+            </p>
+          </div>
+        </div>
+        <p class="text-xs text-white/60 leading-relaxed mb-5">${escapeHtml(t('peers.unpairConfirmMessage'))}</p>
+        <div class="flex gap-3">
+          <button type="button" id="btn-unpair-cancel" class="btn-secondary flex-1 py-2.5">${escapeHtml(t('common.cancel'))}</button>
+          <button type="button" id="btn-unpair-confirm" class="btn-danger-solid flex-1 py-2.5">${escapeHtml(t('peers.unpairConfirmButton'))}</button>
+        </div>
+      </div>
+    `;
+
+    const cancelBtn = modal.querySelector<HTMLButtonElement>('#btn-unpair-cancel');
+    const confirmBtn = modal.querySelector<HTMLButtonElement>('#btn-unpair-confirm');
+
+    let closed = false;
+    let submitting = false;
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
+      modal.remove();
+      if (this.unpairConfirmCleanup === close) {
+        this.unpairConfirmCleanup = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        close();
+      }
+    };
+
+    this.unpairConfirmCleanup = close;
+    document.addEventListener('keydown', onKeyDown);
+
+    cancelBtn?.addEventListener('click', () => {
+      if (!submitting) close();
+    });
+
+    confirmBtn?.addEventListener('click', async () => {
+      if (submitting) return;
+      submitting = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (confirmBtn) confirmBtn.disabled = true;
+      try {
+        await commands.removePairedPeer(peer.peer_id);
+        store.removePairedPeer(peer.peer_id);
+        close();
+        store.addToast(t('toast.deviceUnpaired'), 'success');
+      } catch (error) {
+        close();
+        store.addToast(t('toast.unpairFailed', { error: getErrorMessage(error) }), 'error');
+      }
+    });
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal && !submitting) {
+        close();
+      }
+    });
+
+    document.body.appendChild(modal);
+    cancelBtn?.focus();
+  }
+
   /** Files dropped on the window are sent to paired devices and saved there. */
   private async setupFileDrop(): Promise<void> {
     const overlay = document.createElement('div');
@@ -2003,21 +2287,24 @@ class App {
           store.addToast(t('drop.unlockToSend'), 'error');
           return;
         }
-        const count = payload.paths.length;
-        store.addToast(
-          count === 1 ? t('drop.sendingSingle') : t('drop.sendingMultiple', { count, unit: formatFileGenUnit(count) }),
-          'info',
-        );
         try {
-          const sent = await commands.sendFiles(payload.paths);
-          store.addToast(
-            sent === count
-              ? t('drop.sentAll', { count: sent, unit: formatFileUnit(sent) })
-              : t('drop.sentPartial', { sent, total: count, unit: formatFileGenUnit(count) }),
-            sent === count ? 'success' : 'error',
-          );
+          const onlinePeers = await commands.getOnlinePeers();
+          if (onlinePeers.length === 0) {
+            store.addToast(t('drop.noOnlineDevices'), 'error', 4000);
+            return;
+          }
+          if (onlinePeers.length === 1) {
+            await this.dispatchSendFiles(payload.paths, [onlinePeers[0].peerId]);
+            return;
+          }
+          this.showFileRecipientPicker(payload.paths, onlinePeers);
         } catch (error) {
-          store.addToast(getErrorMessage(error), 'error', 5000);
+          const msg = getErrorMessage(error);
+          store.addToast(
+            msg === 'No paired devices are online right now' ? t('drop.noOnlineDevices') : msg,
+            'error',
+            4000,
+          );
         }
       });
     } catch (error) {
@@ -2098,6 +2385,10 @@ class App {
     const state = store.getState();
     if (state.vaultStatus !== 'Unlocked' || state.currentView !== 'dashboard') {
       this.lightboxCleanup?.();
+    }
+    if (state.vaultStatus !== 'Unlocked') {
+      this.fileRecipientPickerCleanup?.();
+      this.unpairConfirmCleanup?.();
     }
 
     // Schedule post-render setup after DOM updates
@@ -2365,6 +2656,11 @@ class App {
   private renderPeersView(): string {
     const state = store.getState();
     const pairedPeers = state.pairedPeers;
+    const onlineSet = new Set(state.onlinePeerIds);
+    const sortedPairedPeers = [...pairedPeers].sort(
+      (a, b) => Number(onlineSet.has(b.peer_id)) - Number(onlineSet.has(a.peer_id)),
+    );
+    const onlineCount = sortedPairedPeers.filter((p) => onlineSet.has(p.peer_id)).length;
     const discoveredPeers = state.discoveredPeers.filter((d) => !pairedPeers.some((p) => p.peer_id === d.peer_id));
 
     return `
@@ -2376,10 +2672,17 @@ class App {
               ${icon('link', 12)}
             </div>
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.pairedDevices')}</h2>
-            <span class="text-xs text-white/30 ml-auto">${pairedPeers.length}</span>
+            ${
+              pairedPeers.length > 0
+                ? `<span class="peer-status-pill ${onlineCount > 0 ? 'peer-status-pill-online' : 'peer-status-pill-offline'} ml-auto">
+                    <span class="peer-status-dot ${onlineCount > 0 ? 'peer-status-dot-online' : 'peer-status-dot-offline'}"></span>
+                    <span>${t('peers.onlineCount', { online: onlineCount, total: pairedPeers.length })}</span>
+                  </span>`
+                : `<span class="text-xs text-white/30 ml-auto">0</span>`
+            }
           </div>
           <div id="paired-peers" class="space-y-2">
-            ${pairedPeers.length > 0 ? pairedPeers.map((peer) => this.renderPairedPeer(peer)).join('') : this.renderEmptyState(t('peers.noPairedTitle'), t('peers.noPairedSubtitle'))}
+            ${sortedPairedPeers.length > 0 ? sortedPairedPeers.map((peer) => this.renderPairedPeer(peer, onlineSet.has(peer.peer_id))).join('') : this.renderEmptyState(t('peers.noPairedTitle'), t('peers.noPairedSubtitle'))}
           </div>
         </div>
 
@@ -3667,24 +3970,30 @@ class App {
     `;
   }
 
-  private renderPairedPeer(peer: PairedPeer): string {
+  private renderPairedPeer(peer: PairedPeer, isOnline: boolean): string {
     const safeName = escapeHtml(peer.device_name);
 
     return `
-      <div class="card p-3 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="icon-container-green">
-            ${icon('monitor', 18)}
+      <div class="card p-3 flex items-center justify-between gap-2 ${isOnline ? 'peer-card-online' : 'peer-card-offline'}">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="relative shrink-0 ${isOnline ? 'icon-container-green' : 'icon-container-muted'}">
+            ${icon('monitor', 18)}${isOnline ? '<span class="peer-avatar-dot" aria-hidden="true"></span>' : ''}
           </div>
-          <div>
-            <p class="text-sm font-medium text-white">${safeName}</p>
-            <p class="text-xs text-white/40">${t('peers.pairedLabel')}</p>
+          <div class="min-w-0">
+            <p class="text-sm font-medium truncate ${isOnline ? 'text-white' : 'text-white/60'}">${safeName}</p>
+            ${
+              isOnline
+                ? `<p class="inline-flex items-center gap-1.5 text-xs font-medium peer-status-text-online mt-0.5"><span class="peer-status-dot peer-status-dot-online"></span><span>${t('peers.statusOnline')}</span></p>`
+                : `<p class="inline-flex items-center gap-1.5 text-xs peer-status-text-offline mt-0.5"><span class="peer-status-dot peer-status-dot-offline"></span><span>${t('peers.statusOffline')}</span></p>`
+            }
           </div>
         </div>
         <button
-          data-unpair="${peer.peer_id}"
-          class="p-2 rounded-lg text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-all"
+          type="button"
+          data-unpair="${escapeHtml(peer.peer_id)}"
+          class="p-2 rounded-lg shrink-0 text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-all"
           title="${t('peers.unpairTooltip')}"
+          aria-label="${t('peers.unpairTooltip')}"
         >
           ${icon('unlink', 16)}
         </button>

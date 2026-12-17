@@ -95,10 +95,19 @@ export const ru: Record<TranslationKey, string> = {
 
   // Peers view
   'peers.pairedDevices': 'Связано',
+  'peers.onlineCount': '{online} из {total} в сети',
   'peers.noPairedTitle': 'Ничего не связано',
   'peers.noPairedSubtitle': 'Свяжите устройство',
   'peers.pairedLabel': 'Связанное устройство',
+  'peers.statusOnline': 'Подключено',
+  'peers.statusOffline': 'Не в сети',
   'peers.unpairTooltip': 'Отвязать устройство',
+  'peers.unpairConfirmTitle': 'Отвязать {device}?',
+  'peers.unpairConfirmStatusOnline': 'Сейчас подключено',
+  'peers.unpairConfirmStatusOffline': 'Сейчас не в сети',
+  'peers.unpairConfirmMessage':
+    'Устройство перестанет синхронизировать буфер обмена и файлы. Чтобы подключить его снова, потребуется заново выполнить сопряжение.',
+  'peers.unpairConfirmButton': 'Отвязать',
   'peers.discoveredDevices': 'Найденные устройства',
   'peers.keepOpenHint': 'Держите приложение открытым на обоих устройствах для сопряжения',
   'peers.noDevicesTitle': 'Устройства не найдены',
@@ -288,6 +297,12 @@ export const ru: Record<TranslationKey, string> = {
   // File drop & file offer
   'drop.overlay': 'Перетащите сюда, чтобы отправить на связанные устройства',
   'drop.unlockToSend': 'Разблокируйте приложение, чтобы отправлять файлы',
+  'drop.noOnlineDevices': 'Нет подключённых устройств в сети',
+  'drop.chooseDevicesTitle': 'Отправить файлы на…',
+  'drop.chooseDevicesSubtitleSingle': '{name}',
+  'drop.chooseDevicesSubtitleMultiple': '{count} {unit}',
+  'drop.sendToCount': 'Отправить ({count})',
+  'drop.selectAtLeastOne': 'Выберите хотя бы одно устройство',
   'drop.sendingSingle': 'Отправка файла…',
   'drop.sendingMultiple': 'Отправка {count} {unit}…',
   'drop.sentAll': 'Отправлено: {count} {unit}',
@@ -297,6 +312,8 @@ export const ru: Record<TranslationKey, string> = {
   'dropzone.clickToPick': 'Нажмите для выбора',
   'dropzone.preview': 'Предпросмотр позиции',
   'dropzone.noDevices': 'Нет связанных устройств',
+  'dropzone.noOnlineDevices': 'Нет устройств в сети',
+  'dropzone.noOnlineShort': 'Офлайн',
   'dropzone.locked': 'Сначала разблокируйте Clipper',
   'dropzone.sending': 'Отправка…',
   'dropzone.sent': 'Отправлено',
@@ -304,6 +321,10 @@ export const ru: Record<TranslationKey, string> = {
   'dropzone.shortDrop': 'Отпустите',
   'dropzone.toDevice': '→ {device}',
   'dropzone.toDevices': '→ {count} устр.',
+  'dropzone.receivedTitle': 'Получено: {name}',
+  'dropzone.openFile': 'Открыть',
+  'dropzone.showInFinder': 'В Finder',
+  'dropzone.showInFolder': 'В папке',
   'fileOffer.prompt': '{device} хочет отправить {name} ({mb} МБ). Принять?',
 
   // File transfers

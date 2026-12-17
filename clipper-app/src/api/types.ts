@@ -22,6 +22,16 @@ export interface ConnectedPeer {
   connected_at: string;
 }
 
+export interface OnlinePeer {
+  peerId: string;
+  deviceName: string;
+}
+
+export interface FileRecipientPickerPayload {
+  paths: string[];
+  peers: OnlinePeer[];
+}
+
 // Clipboard types
 export interface ClipboardEntry {
   id: string;
@@ -110,6 +120,16 @@ export interface DropzoneStatePayload {
   vaultUnlocked: boolean;
   preview: boolean;
   manual: boolean;
+}
+
+export interface DropzoneReceivedFilePayload {
+  name: string;
+  path: string;
+  from: string;
+  size: number;
+  platform: 'macos' | 'windows' | 'linux';
+  theme: AppTheme;
+  language: AppLanguage;
 }
 
 export interface AppSettings {

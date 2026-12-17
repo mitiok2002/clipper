@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
@@ -27,6 +27,15 @@ use crate::sync_core;
 
 /// Files from paired devices up to this size are accepted without asking.
 pub const AUTO_ACCEPT_BYTES: u64 = 500 * 1024 * 1024;
+/// Returned when sending files with no explicit recipient and no paired peer is online.
+pub const ERR_NO_ONLINE_DEVICES: &str = "No paired devices are online right now";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlinePeer {
+    pub peer_id: String,
+    pub device_name: String,
+}
 /// Chunks in flight per peer. Each chunk costs a few round trips (stream setup,
 /// flow-control windows), and phone Wi-Fi often has 50-100 ms of latency.
 const WINDOW: usize = 16;
@@ -198,14 +207,69 @@ impl Drop for StagedFile {
     }
 }
 
-/// Sends the file at `path` to every paired device. Returns how many devices it is
-/// being sent to; delivery continues in the background. With `staged`, the file is a
-/// temporary copy and is deleted once every device got it or was given up on.
+/// Returns paired devices that are currently online (in `ready_peers`), preserving paired order.
+pub async fn online_paired_peers(state: &crate::state::AppState) -> Vec<OnlinePeer> {
+    let ready = state.ready_peers.read().await.clone();
+    let paired = state.paired_peers.read().await;
+    paired
+        .iter()
+        .filter(|p| ready.contains(&p.peer_id))
+        .map(|p| OnlinePeer {
+            peer_id: p.peer_id.clone(),
+            device_name: p.device_name.clone(),
+        })
+        .collect()
+}
+
+/// Resolves which paired devices should receive a file transfer.
+pub fn resolve_target_peers(
+    paired: &[crate::storage::PairedPeer],
+    ready: &std::collections::HashSet<String>,
+    target_peer_ids: Option<&[String]>,
+) -> Result<Vec<crate::storage::PairedPeer>, String> {
+    if paired.is_empty() {
+        return Err("No paired devices".into());
+    }
+    match target_peer_ids {
+        Some(ids) => {
+            let requested: std::collections::HashSet<&str> =
+                ids.iter().map(String::as_str).collect();
+            let mut seen = std::collections::HashSet::new();
+            let selected: Vec<crate::storage::PairedPeer> = paired
+                .iter()
+                .filter(|p| {
+                    requested.contains(p.peer_id.as_str()) && seen.insert(p.peer_id.as_str())
+                })
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                return Err("No recipient devices selected".into());
+            }
+            Ok(selected)
+        }
+        None => {
+            let online: Vec<crate::storage::PairedPeer> = paired
+                .iter()
+                .filter(|p| ready.contains(&p.peer_id))
+                .cloned()
+                .collect();
+            if online.is_empty() {
+                return Err(ERR_NO_ONLINE_DEVICES.into());
+            }
+            Ok(online)
+        }
+    }
+}
+
+/// Sends the file at `path` to selected (or all online) paired devices. Returns how many
+/// devices it is being sent to; delivery continues in the background. With `staged`, the file
+/// is a temporary copy and is deleted once every device got it or was given up on.
 pub async fn send_path(
     path: PathBuf,
     name: Option<String>,
     mime: Option<String>,
     staged: bool,
+    target_peer_ids: Option<Vec<String>>,
 ) -> Result<usize, String> {
     let staged = StagedFile(staged.then(|| path.clone()));
     let state = sync_core::state();
@@ -218,10 +282,9 @@ pub async fn send_path(
     if state.network_command_tx.read().await.is_none() {
         return Err("Network is not running".into());
     }
-    let peers = state.paired_peers.read().await.clone();
-    if peers.is_empty() {
-        return Err("No paired devices".into());
-    }
+    let ready = state.ready_peers.read().await.clone();
+    let paired = state.paired_peers.read().await.clone();
+    let peers = resolve_target_peers(&paired, &ready, target_peer_ids.as_deref())?;
 
     let name = files::sanitize_name(&name.unwrap_or_else(|| {
         path.file_name()
@@ -527,7 +590,12 @@ async fn send_chunks(
 
 /// Stages bytes in a temporary file and sends it (screenshots, files from Android).
 #[cfg_attr(desktop, allow(dead_code))]
-pub async fn send_bytes(name: &str, mime: Option<&str>, bytes: Vec<u8>) -> Result<usize, String> {
+pub async fn send_bytes(
+    name: &str,
+    mime: Option<&str>,
+    bytes: Vec<u8>,
+    target_peer_ids: Option<Vec<String>>,
+) -> Result<usize, String> {
     let dir = staging_dir("outgoing")?;
     let path = dir.join(uuid::Uuid::new_v4().to_string());
     let p = path.clone();
@@ -535,7 +603,14 @@ pub async fn send_bytes(name: &str, mime: Option<&str>, bytes: Vec<u8>) -> Resul
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Cannot stage {}: {}", name, e))?;
-    send_path(path, Some(name.to_string()), mime.map(str::to_string), true).await
+    send_path(
+        path,
+        Some(name.to_string()),
+        mime.map(str::to_string),
+        true,
+        target_peer_ids,
+    )
+    .await
 }
 
 /// A folder in the app's own cache for transfer files.
@@ -1029,6 +1104,16 @@ async fn finish(id: String, t: Incoming) -> FileResponse {
             "file-received",
             serde_json::json!({ "name": name, "path": path, "from": t.from_device }),
         );
+        #[cfg(desktop)]
+        if let Some(app) = sync_core::app() {
+            crate::drop_window::show_received_file(
+                app,
+                name.clone(),
+                path.clone(),
+                t.from_device.clone(),
+                t.size,
+            );
+        }
     }
     // The sender is told the file arrived even if saving failed here: resending won't help.
     FileResponse::Complete
@@ -1046,7 +1131,7 @@ async fn save_finished(t: &Incoming) -> Result<String, String> {
     }
     #[cfg(target_os = "android")]
     {
-        if crate::android_bridge::save_staged(&t.part, &t.name, &t.mime, &t.dest) {
+        if crate::android_bridge::save_staged(&t.part, &t.name, &t.mime, &t.dest, &t.from_device) {
             Ok(crate::android_bridge::resolve_display_dir(&t.dest))
         } else {
             let _ = std::fs::remove_file(&t.part);
@@ -1217,5 +1302,94 @@ mod tests {
         cancelled.remove(&incoming_id);
         cancelled.remove(&outgoing_id);
         cancelled.remove(&unknown_id);
+    }
+
+    fn make_paired_peer(id: &str, name: &str) -> crate::storage::PairedPeer {
+        crate::storage::PairedPeer {
+            peer_id: id.to_string(),
+            device_name: name.to_string(),
+            shared_secret: vec![1, 2, 3, 4],
+            paired_at: chrono::Utc::now(),
+            last_seen: None,
+            last_known_addresses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_target_peers_errors_without_paired_devices() {
+        let ready = std::collections::HashSet::from(["p1".to_string()]);
+        assert_eq!(
+            resolve_target_peers(&[], &ready, None).unwrap_err(),
+            "No paired devices"
+        );
+        assert_eq!(
+            resolve_target_peers(&[], &ready, Some(&["p1".to_string()])).unwrap_err(),
+            "No paired devices"
+        );
+    }
+
+    #[test]
+    fn resolve_target_peers_errors_when_no_paired_peers_are_ready() {
+        let paired = vec![make_paired_peer("p1", "Mac"), make_paired_peer("p2", "Phone")];
+        let ready = std::collections::HashSet::from(["unpaired".to_string()]);
+        assert_eq!(
+            resolve_target_peers(&paired, &ready, None).unwrap_err(),
+            ERR_NO_ONLINE_DEVICES
+        );
+    }
+
+    #[test]
+    fn resolve_target_peers_filters_to_ready_peers_when_target_is_none() {
+        let paired2 = vec![make_paired_peer("p1", "Mac"), make_paired_peer("p2", "Phone")];
+        let ready1 = std::collections::HashSet::from(["p2".to_string()]);
+        let res1 = resolve_target_peers(&paired2, &ready1, None).unwrap();
+        assert_eq!(res1.iter().map(|p| p.peer_id.as_str()).collect::<Vec<_>>(), vec!["p2"]);
+
+        let paired3 = vec![
+            make_paired_peer("p1", "Mac"),
+            make_paired_peer("p2", "Phone"),
+            make_paired_peer("p3", "Tablet"),
+        ];
+        let ready2 = std::collections::HashSet::from(["p1".to_string(), "p3".to_string()]);
+        let res2 = resolve_target_peers(&paired3, &ready2, None).unwrap();
+        assert_eq!(
+            res2.iter().map(|p| p.peer_id.as_str()).collect::<Vec<_>>(),
+            vec!["p1", "p3"]
+        );
+    }
+
+    #[test]
+    fn resolve_target_peers_explicit_selection_deduplicates_and_rejects_unpaired() {
+        let paired = vec![
+            make_paired_peer("p1", "Mac"),
+            make_paired_peer("p2", "Phone"),
+            make_paired_peer("p3", "Tablet"),
+        ];
+        let ready = std::collections::HashSet::new();
+        let ids = vec![
+            "p3".to_string(),
+            "unknown-peer".to_string(),
+            "p1".to_string(),
+            "p3".to_string(),
+        ];
+        let res = resolve_target_peers(&paired, &ready, Some(&ids)).unwrap();
+        assert_eq!(
+            res.iter().map(|p| p.peer_id.as_str()).collect::<Vec<_>>(),
+            vec!["p1", "p3"]
+        );
+    }
+
+    #[test]
+    fn resolve_target_peers_explicit_empty_or_unknown_returns_error() {
+        let paired = vec![make_paired_peer("p1", "Mac")];
+        let ready = std::collections::HashSet::from(["p1".to_string()]);
+        assert_eq!(
+            resolve_target_peers(&paired, &ready, Some(&[])).unwrap_err(),
+            "No recipient devices selected"
+        );
+        assert_eq!(
+            resolve_target_peers(&paired, &ready, Some(&["stranger".to_string()])).unwrap_err(),
+            "No recipient devices selected"
+        );
     }
 }
