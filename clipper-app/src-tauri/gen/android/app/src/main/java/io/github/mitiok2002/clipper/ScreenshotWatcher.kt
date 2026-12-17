@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Log
+import java.io.File
 
 /**
  * Watches one photo folder (a MediaStore relative path such as "Pictures/Screenshots/")
@@ -34,7 +36,35 @@ class ScreenshotWatcher(
 
         /** Photo folders, most images first (for picking the screenshot folder). */
         fun listFolders(context: Context): List<String> {
-            if (Build.VERSION.SDK_INT < 29) return emptyList()
+            if (Build.VERSION.SDK_INT < 29) {
+                if (!hasPermission(context)) return emptyList()
+                @Suppress("DEPRECATION")
+                val rootPrefix = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') + "/"
+                val counts = HashMap<String, Int>()
+                try {
+                    @Suppress("DEPRECATION")
+                    val dataCol = MediaStore.MediaColumns.DATA
+                    context.contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(dataCol),
+                        null, null, null,
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            val fullPath = c.getString(0) ?: continue
+                            if (!fullPath.startsWith(rootPrefix)) continue
+                            val rel = fullPath.removePrefix(rootPrefix)
+                            val slash = rel.lastIndexOf('/')
+                            if (slash <= 0) continue
+                            val dir = rel.substring(0, slash + 1)
+                            counts[dir] = (counts[dir] ?: 0) + 1
+                        }
+                    }
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Missing storage permission while listing photo folders", e)
+                    return emptyList()
+                }
+                return counts.entries.sortedByDescending { it.value }.take(40).map { it.key }
+            }
             val counts = HashMap<String, Int>()
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -66,10 +96,6 @@ class ScreenshotWatcher(
     private val scan = Runnable { scanNew() }
 
     fun start() {
-        if (Build.VERSION.SDK_INT < 29) {
-            Log.w(TAG, "Screenshot watching needs Android 10+")
-            return
-        }
         handler.post {
             baselineId = maxId()
             context.contentResolver.registerContentObserver(
@@ -98,17 +124,45 @@ class ScreenshotWatcher(
     private fun scanNew() {
         val found = ArrayList<Pair<Long, String>>()
         try {
-            context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
-                "${MediaStore.MediaColumns._ID} > ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? " +
-                    "AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-                arrayOf(baselineId.toString(), folder),
-                "${MediaStore.MediaColumns._ID} ASC",
-            )?.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(0)
-                    if (id !in sentIds) found.add(id to (c.getString(1) ?: "Screenshot_$id.png"))
+            if (Build.VERSION.SDK_INT < 29) {
+                val trimmedFolder = folder.trimStart('/').trimEnd('/')
+                if (trimmedFolder.isEmpty()) return
+                @Suppress("DEPRECATION")
+                val dirPrefix = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') +
+                    "/" + trimmedFolder + "/"
+                @Suppress("DEPRECATION")
+                val dataCol = MediaStore.MediaColumns.DATA
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, dataCol),
+                    "${MediaStore.MediaColumns._ID} > ? AND $dataCol LIKE ?",
+                    arrayOf(baselineId.toString(), "$dirPrefix%"),
+                    "${MediaStore.MediaColumns._ID} ASC",
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (id in sentIds) continue
+                        val path = c.getString(2) ?: continue
+                        if (!path.startsWith(dirPrefix)) continue
+                        val remainder = path.removePrefix(dirPrefix)
+                        if (remainder.isEmpty() || '/' in remainder) continue
+                        if (File(path).length() <= 0L) continue
+                        found.add(id to (c.getString(1) ?: "Screenshot_$id.png"))
+                    }
+                }
+            } else {
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                    "${MediaStore.MediaColumns._ID} > ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? " +
+                        "AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+                    arrayOf(baselineId.toString(), folder),
+                    "${MediaStore.MediaColumns._ID} ASC",
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (id !in sentIds) found.add(id to (c.getString(1) ?: "Screenshot_$id.png"))
+                    }
                 }
             }
         } catch (e: Exception) {

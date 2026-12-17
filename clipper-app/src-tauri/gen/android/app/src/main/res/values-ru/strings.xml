@@ -25,6 +25,9 @@
         <item quantity="other">Отправлено %d файлов</item>
     </plurals>
     <string name="share_file_unreadable">Не отправлено: не удалось прочитать файл</string>
+    <string name="share_file_no_online">Нет подключённых устройств в сети</string>
+    <string name="share_choose_devices_title">Отправить файлы на…</string>
+    <string name="share_choose_devices_send">Отправить</string>
     <string name="offer_title">Принять большой файл?</string>
     <string name="offer_text">%1$s (%2$s) от %3$s</string>
     <string name="offer_accept">Принять</string>
@@ -37,4 +40,14 @@
     <string name="transfer_waiting">Ожидание %1$s…</string>
     <string name="transfer_progress">%1$d%% · %2$s / %3$s · %4$s</string>
     <string name="transfer_cancel">Отмена</string>
+    <string name="transfer_sub_sending">Отправка · %1$s</string>
+    <string name="transfer_sub_receiving">Получение · %1$s</string>
+    <string name="transfer_progress_eta">%1$s / %2$s · ~%3$s</string>
+    <string name="transfer_progress_simple">%1$s / %2$s · %3$d%%</string>
+    <string name="transfer_eta_sec">%1$d сек</string>
+    <string name="transfer_eta_min">%1$d мин</string>
+    <string name="file_saved_subtitle">%1$s · %2$s · от %3$s</string>
+    <string name="file_saved_subtitle_no_peer">%1$s · %2$s</string>
+    <string name="file_action_open">Открыть</string>
+    <string name="file_action_downloads">Загрузки</string>
 </resources>

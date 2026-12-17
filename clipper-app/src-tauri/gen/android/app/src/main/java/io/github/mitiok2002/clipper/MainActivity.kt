@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.ProcessLifecycleInitializer
+import androidx.startup.AppInitializer
 import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
@@ -35,7 +37,12 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    if (Build.VERSION.SDK_INT >= 29) {
+      enableEdgeToEdge()
+    }
+    try {
+      AppInitializer.getInstance(applicationContext).initializeComponent(ProcessLifecycleInitializer::class.java)
+    } catch (_: Throwable) {}
     super.onCreate(savedInstanceState)
     current = WeakReference(this)
     applyTheme(lastTheme)
@@ -43,6 +50,11 @@ class MainActivity : TauriActivity() {
       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) {
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+    }
+    if (Build.VERSION.SDK_INT < 29 &&
+      checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+    ) {
+      requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
     }
     // Opening the app turns background sync back on.
     ClipperSyncService.setEnabled(this, true)

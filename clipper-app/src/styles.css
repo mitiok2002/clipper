@@ -473,6 +473,31 @@ h3,
   border-color: rgba(239, 68, 68, 0.3);
 }
 
+.btn-danger-solid {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1.25rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+  border-radius: 50px;
+  background: #ef4444;
+  color: #ffffff;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-danger-solid:hover {
+  background: #dc2626;
+}
+
+.btn-danger-solid:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* =============================================================================
    Icon Containers (gradient backgrounds matching website)
    ============================================================================= */
@@ -535,6 +560,111 @@ h3,
 .icon-container-lg {
   width: 3.5rem;
   height: 3.5rem;
+}
+
+.icon-container-muted {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.icon-container-red {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+}
+
+/* =============================================================================
+   Peer Cards & Status Indicators
+   ============================================================================= */
+
+@keyframes peer-live-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+  }
+  60% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0);
+  }
+}
+
+.peer-card-online {
+  border-color: rgba(16, 185, 129, 0.32);
+  background: rgba(16, 185, 129, 0.05);
+}
+
+.peer-card-online:hover {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.peer-card-offline {
+  opacity: 0.78;
+}
+
+.peer-avatar-dot {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 9999px;
+  background: #10b981;
+  border: 2px solid #0f1614;
+}
+
+.peer-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.1875rem 0.55rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.peer-status-pill-online {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+}
+
+.peer-status-pill-offline {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.peer-status-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.peer-status-dot-online {
+  background: #10b981;
+  animation: peer-live-pulse 2.2s ease-in-out infinite;
+}
+
+.peer-status-dot-offline {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.peer-status-text-online {
+  color: #34d399;
+}
+
+.peer-status-text-offline {
+  color: rgba(255, 255, 255, 0.45);
 }
 
 /* =============================================================================
@@ -1551,6 +1681,65 @@ nav,
   color: #9333ea;
 }
 
+:root[data-theme='light'] .icon-container-muted {
+  background: rgba(15, 23, 42, 0.06);
+  color: #94a3b8;
+}
+
+:root[data-theme='light'] .icon-container-red {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+:root[data-theme='light'] .peer-card-online {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: #ffffff;
+}
+
+:root[data-theme='light'] .peer-card-online:hover {
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+:root[data-theme='light'] .peer-card-offline {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .peer-avatar-dot {
+  border-color: #ffffff;
+}
+
+:root[data-theme='light'] .peer-status-pill-online {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+:root[data-theme='light'] .peer-status-pill-offline {
+  background: rgba(15, 23, 42, 0.06);
+  color: #64748b;
+}
+
+:root[data-theme='light'] .peer-status-dot-offline {
+  background: #94a3b8;
+}
+
+:root[data-theme='light'] .peer-status-text-online {
+  color: #059669;
+}
+
+:root[data-theme='light'] .peer-status-text-offline {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .btn-danger-solid {
+  color: #ffffff;
+}
+
+:root[data-theme='light'] .btn-danger-solid:hover {
+  background: #dc2626;
+  color: #ffffff;
+}
+
 :root[data-theme='light'] .copy-btn.copied {
   color: #16a34a !important;
   background-color: rgba(22, 163, 74, 0.12) !important;
@@ -1884,6 +2073,10 @@ nav,
   .clipboard-item,
   .pin-digit,
   .empty-state-icon {
+    animation: none;
+  }
+
+  .peer-status-dot-online {
     animation: none;
   }
 }

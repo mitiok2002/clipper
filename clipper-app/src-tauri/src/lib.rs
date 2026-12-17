@@ -186,7 +186,9 @@ pub fn run() {
             commands::get_history_image,
             commands::get_media_folders,
             commands::pick_received_files_dir,
+            commands::get_online_peers,
             commands::send_files,
+            commands::open_file_recipient_picker,
             commands::clear_clipboard_history,
             commands::get_settings,
             commands::update_settings,
@@ -229,6 +231,8 @@ pub fn run() {
             commands::hide_drop_window,
             commands::set_drop_window_busy,
             commands::pick_and_send_files,
+            commands::open_received_file,
+            commands::reveal_received_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -347,9 +351,12 @@ pub fn run() {
                         #[cfg(not(target_os = "android"))]
                         let keeps_connections = false;
                         if !keeps_connections {
-                            let mut ready = state.ready_peers.write().await;
-                            ready.clear();
+                            {
+                                let mut ready = state.ready_peers.write().await;
+                                ready.clear();
+                            }
                             debug!("Cleared ready peers on background");
+                            notify_online_peers_changed(&state).await;
                         }
 
                         // Safety net flush - data should already be persisted via flush-on-write
@@ -573,6 +580,7 @@ async fn save_received_file(
                 return;
             }
         };
+        let byte_len = bytes.len() as u64;
         let bytes = bytes.to_vec();
         let name_owned = name.to_string();
         let saved =
@@ -580,14 +588,27 @@ async fn save_received_file(
         match saved {
             Ok(Ok(path)) => {
                 info!("Saved {} from {} to {:?}", name, from_device, path);
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| name.to_string());
                 sync_core::emit(
                     "file-received",
                     serde_json::json!({
-                        "name": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                        "name": file_name,
                         "path": path.to_string_lossy(),
                         "from": from_device,
                     }),
                 );
+                if let Some(app) = sync_core::app() {
+                    drop_window::show_received_file(
+                        app,
+                        file_name,
+                        path.to_string_lossy().into_owned(),
+                        from_device.to_string(),
+                        byte_len,
+                    );
+                }
             }
             Ok(Err(e)) => error!("Could not save {} from {}: {}", name, from_device, e),
             Err(e) => error!("File save task failed: {}", e),
@@ -598,7 +619,7 @@ async fn save_received_file(
         let mime = mime
             .map(str::to_string)
             .unwrap_or_else(|| files::guess_mime(name).to_string());
-        if android_bridge::save_file(name, &mime, &configured, bytes) {
+        if android_bridge::save_file(name, &mime, &configured, from_device, bytes) {
             info!("File {} from {} passed to Android for saving", name, from_device);
             sync_core::emit(
                 "file-received",
@@ -751,6 +772,38 @@ pub(crate) async fn refresh_network() {
 
 pub fn mark_services_stopped() {
     SERVICES_STARTED.store(false, Ordering::SeqCst);
+}
+
+/// Emits `online-peers-changed` to the frontend, pushes updated online paired peers to the Android bridge, and refreshes the desktop drop zone.
+pub(crate) async fn notify_online_peers_changed(state: &AppState) {
+    let online = transfer::online_paired_peers(state).await;
+    sync_core::emit("online-peers-changed", online);
+    #[cfg(target_os = "android")]
+    android_bridge::send_online_peers_from_state(state).await;
+    #[cfg(desktop)]
+    if let Some(app_handle) = sync_core::app() {
+        drop_window::notify_state_changed(app_handle);
+    }
+}
+
+/// Hides the drop zone, shows the main window, and opens the file recipient picker UI.
+pub(crate) fn emit_pick_file_recipients<R: tauri::Runtime>(
+    app_handle: &AppHandle<R>,
+    paths: Vec<String>,
+    peers: Vec<transfer::OnlinePeer>,
+) {
+    #[cfg(desktop)]
+    {
+        drop_window::hide_drop_window(app_handle);
+        show_main_window(app_handle);
+    }
+    let _ = app_handle.emit(
+        "pick-file-recipients",
+        serde_json::json!({
+            "paths": paths,
+            "peers": peers,
+        }),
+    );
 }
 
 /// Returns true when auto-lock is configured and the elapsed inactive time meets or exceeds it.
@@ -1002,6 +1055,10 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
     {
         let mut tx = state.network_command_tx.write().await;
         *tx = Some(network_cmd_tx.clone());
+    }
+    {
+        let mut tx = state.clipboard_tx.write().await;
+        *tx = Some(clipboard_tx.clone());
     }
 
     spawn_paired_redial(network_cmd_tx.clone());
@@ -1277,6 +1334,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                     if updated_paired {
                         info!("Updated paired peer {} name to '{}'", peer_id, device_name);
                         tray::refresh_tray_global();
+                        notify_online_peers_changed(state).await;
                     }
                 }
 
@@ -1301,6 +1359,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
 
                     let _ = sync_core::emit("peer-disconnected", peer_id);
                     tray::refresh_tray_global();
+                    notify_online_peers_changed(state).await;
 
                     debug!("Peer {} disconnected", peer_id);
                 }
@@ -1314,6 +1373,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         ready.insert(peer_id.clone());
                     }
                     tray::refresh_tray_global();
+                    notify_online_peers_changed(state).await;
 
                     // Decrement pending dials and notify if all done
                     let prev = state.pending_dials.fetch_sub(1, Ordering::SeqCst);
@@ -1346,6 +1406,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         ready.remove(peer_id);
                     }
                     tray::refresh_tray_global();
+                    notify_online_peers_changed(state).await;
 
                     debug!("Peer {} no longer ready (gossipsub unsubscribed)", peer_id);
                 }
@@ -1560,6 +1621,7 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         }),
                     );
                     tray::refresh_tray_global();
+                    notify_online_peers_changed(state).await;
                 }
 
                 NetworkEvent::PairingFailed { session_id, error } => {

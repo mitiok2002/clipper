@@ -64,7 +64,14 @@ enum Message {
     /// A short message the service shows as a toast (e.g. why a file was not sent).
     Notice { text: String },
     #[serde(rename = "savefile")]
-    SaveFile { path: String, name: String, mime: String, folder: String },
+    SaveFile {
+        path: String,
+        name: String,
+        mime: String,
+        folder: String,
+        #[serde(default)]
+        from: String,
+    },
     File {
         name: String,
         #[serde(default)]
@@ -81,6 +88,13 @@ enum Message {
         name: String,
         #[serde(default)]
         mime: Option<String>,
+        #[serde(default, rename = "peerIds")]
+        peer_ids: Option<Vec<String>>,
+    },
+    /// Currently online paired peers pushed to the Android service for share-sheet recipient selection.
+    #[serde(rename = "onlinepeers")]
+    OnlinePeers {
+        peers: Vec<crate::transfer::OnlinePeer>,
     },
     /// Ask the user whether to accept a large incoming file.
     Offer { id: String, name: String, size: u64, from: String },
@@ -269,6 +283,11 @@ pub fn send_transfer_progress(p: &crate::transfer::TransferProgress) -> bool {
     })
 }
 
+pub async fn send_online_peers_from_state(state: &crate::state::AppState) {
+    let peers = crate::transfer::online_paired_peers(state).await;
+    let _ = send(Message::OnlinePeers { peers });
+}
+
 /// Photo folders on the phone, as last reported by the service (for the settings UI).
 static MEDIA_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -451,7 +470,7 @@ fn config_message(settings: &AppSettings) -> Message {
 
 /// Hands a received file to the service, which saves it into Downloads/<folder>.
 /// The bytes go through a file in the app cache, not the socket.
-pub fn save_file(name: &str, mime: &str, folder: &str, bytes: &[u8]) -> bool {
+pub fn save_file(name: &str, mime: &str, folder: &str, from: &str, bytes: &[u8]) -> bool {
     if !is_connected() {
         return false;
     }
@@ -467,18 +486,19 @@ pub fn save_file(name: &str, mime: &str, folder: &str, bytes: &[u8]) -> bool {
         error!("Android bridge: cannot stage received file: {}", e);
         return false;
     }
-    save_staged(&path, name, mime, folder)
+    save_staged(&path, name, mime, folder, from)
 }
 
 /// Hands a finished file in the app cache to the service, which moves it into
 /// Downloads/<folder> and deletes the cache copy.
-pub fn save_staged(path: &std::path::Path, name: &str, mime: &str, folder: &str) -> bool {
+pub fn save_staged(path: &std::path::Path, name: &str, mime: &str, folder: &str, from: &str) -> bool {
     is_connected()
         && send(Message::SaveFile {
             path: path.to_string_lossy().into_owned(),
             name: name.to_string(),
             mime: mime.to_string(),
             folder: folder.to_string(),
+            from: from.to_string(),
         })
 }
 
@@ -627,6 +647,13 @@ pub async fn start(
                 json.push('\n');
                 let _ = write_half.write_all(json.as_bytes()).await;
             }
+            let online_peers = Message::OnlinePeers {
+                peers: crate::transfer::online_paired_peers(crate::sync_core::state()).await,
+            };
+            if let Ok(mut json) = serde_json::to_string(&online_peers) {
+                json.push('\n');
+                let _ = write_half.write_all(json.as_bytes()).await;
+            }
             loop {
                 tokio::select! {
                     line = lines.next_line() => match line {
@@ -670,7 +697,12 @@ async fn handle_incoming(
 ) {
     let mut force = false;
     let content = match serde_json::from_str::<Message>(line) {
-        Ok(Message::SendPath { path, name, mime }) => {
+        Ok(Message::SendPath {
+            path,
+            name,
+            mime,
+            peer_ids,
+        }) => {
             let path = std::path::PathBuf::from(path);
             let cache = crate::storage::get_data_dir().map(|d| d.join("cache")).ok();
             if !cache.is_some_and(|c| path.starts_with(c)) {
@@ -679,7 +711,9 @@ async fn handle_incoming(
             }
             info!("Shared file from Android to send: {}", name);
             tokio::spawn(async move {
-                if let Err(e) = crate::transfer::send_path(path, Some(name.clone()), mime, true).await {
+                if let Err(e) =
+                    crate::transfer::send_path(path, Some(name.clone()), mime, true, peer_ids).await
+                {
                     warn!("Could not send {}: {}", name, e);
                     send(Message::Notice { text: e });
                 }
@@ -803,9 +837,13 @@ async fn handle_incoming(
             info!("File from Android to send: {} ({} bytes)", name, bytes.len());
             // Sending encrypts per peer: keep it off the bridge loop.
             tokio::spawn(async move {
-                if let Err(e) = crate::files::send_file(&name, mime.as_deref(), bytes).await {
-                    warn!("Could not send {}: {}", name, e);
-                    send(Message::Notice { text: e });
+                if let Err(e) = crate::files::send_file(&name, mime.as_deref(), bytes, None).await {
+                    if e == crate::transfer::ERR_NO_ONLINE_DEVICES {
+                        debug!("Skipping {} ({})", name, e);
+                    } else {
+                        warn!("Could not send {}: {}", name, e);
+                        send(Message::Notice { text: e });
+                    }
                 }
             });
             return;

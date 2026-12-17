@@ -93,10 +93,19 @@ export const en = {
 
   // Peers view
   'peers.pairedDevices': 'Paired Devices',
+  'peers.onlineCount': '{online} of {total} online',
   'peers.noPairedTitle': 'No paired devices',
   'peers.noPairedSubtitle': 'Pair with a device below',
   'peers.pairedLabel': 'Paired device',
+  'peers.statusOnline': 'Connected',
+  'peers.statusOffline': 'Offline',
   'peers.unpairTooltip': 'Unpair device',
+  'peers.unpairConfirmTitle': 'Unpair {device}?',
+  'peers.unpairConfirmStatusOnline': 'Currently connected',
+  'peers.unpairConfirmStatusOffline': 'Currently offline',
+  'peers.unpairConfirmMessage':
+    'This device will stop syncing clipboard and files. You will need to pair it again to reconnect.',
+  'peers.unpairConfirmButton': 'Unpair',
   'peers.discoveredDevices': 'Discovered Devices',
   'peers.keepOpenHint': 'Keep the app open on both devices to pair',
   'peers.noDevicesTitle': 'No devices found',
@@ -285,6 +294,12 @@ export const en = {
   // File drop & file offer
   'drop.overlay': 'Drop to send to paired devices',
   'drop.unlockToSend': 'Unlock the app to send files',
+  'drop.noOnlineDevices': 'No paired devices are online right now',
+  'drop.chooseDevicesTitle': 'Send files to…',
+  'drop.chooseDevicesSubtitleSingle': '{name}',
+  'drop.chooseDevicesSubtitleMultiple': '{count} {unit}',
+  'drop.sendToCount': 'Send ({count})',
+  'drop.selectAtLeastOne': 'Select at least one device',
   'drop.sendingSingle': 'Sending file…',
   'drop.sendingMultiple': 'Sending {count} {unit}…',
   'drop.sentAll': 'Sent {count} {unit}',
@@ -294,6 +309,8 @@ export const en = {
   'dropzone.clickToPick': 'Click to browse',
   'dropzone.preview': 'Preview position',
   'dropzone.noDevices': 'No paired devices',
+  'dropzone.noOnlineDevices': 'No devices online',
+  'dropzone.noOnlineShort': 'Offline',
   'dropzone.locked': 'Unlock Clipper first',
   'dropzone.sending': 'Sending…',
   'dropzone.sent': 'Sent',
@@ -301,6 +318,10 @@ export const en = {
   'dropzone.shortDrop': 'Drop',
   'dropzone.toDevice': '→ {device}',
   'dropzone.toDevices': '→ {count} devices',
+  'dropzone.receivedTitle': 'Received: {name}',
+  'dropzone.openFile': 'Open',
+  'dropzone.showInFinder': 'In Finder',
+  'dropzone.showInFolder': 'In Folder',
   'fileOffer.prompt': '{device} wants to send {name} ({mb} MB). Accept?',
 
   // File transfers

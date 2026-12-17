@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.ContextThemeWrapper
 import java.io.File
 import java.util.UUID
 
@@ -20,6 +22,9 @@ class ShareFileActivity : Activity() {
     companion object {
         private const val TAG = "ClipperShareFile"
     }
+
+    private var pickerDialog: AlertDialog? = null
+    private var sendStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,6 +43,61 @@ class ShareFileActivity : Activity() {
             return
         }
 
+        val onlinePeers = ClipperSyncService.getOnlinePeers()
+        if (onlinePeers.isEmpty()) {
+            Toast.makeText(this, R.string.share_file_no_online, Toast.LENGTH_SHORT).show()
+            finishQuietly()
+            return
+        }
+        if (onlinePeers.size == 1) {
+            sendUris(uris, listOf(onlinePeers[0].peerId))
+            return
+        }
+
+        val names = onlinePeers.map { it.deviceName }.toTypedArray<CharSequence>()
+        val checked = BooleanArray(onlinePeers.size) { true }
+        val themedContext = ContextThemeWrapper(this, R.style.Theme_clipper_app)
+        lateinit var dialog: AlertDialog
+        dialog = AlertDialog.Builder(themedContext)
+            .setTitle(R.string.share_choose_devices_title)
+            .setMultiChoiceItems(names, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = checked.any { it }
+            }
+            .setPositiveButton(R.string.share_choose_devices_send) { d, _ ->
+                if (sendStarted) return@setPositiveButton
+                val selectedIds = onlinePeers.indices
+                    .filter { checked[it] }
+                    .map { onlinePeers[it].peerId }
+                if (selectedIds.isEmpty()) {
+                    finishQuietly()
+                    return@setPositiveButton
+                }
+                sendStarted = true
+                pickerDialog = null
+                d.dismiss()
+                sendUris(uris, selectedIds)
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                pickerDialog = null
+                finishQuietly()
+            }
+            .setOnCancelListener {
+                pickerDialog = null
+                finishQuietly()
+            }
+            .create()
+        pickerDialog = dialog
+        dialog.show()
+    }
+
+    override fun onDestroy() {
+        pickerDialog?.dismiss()
+        pickerDialog = null
+        super.onDestroy()
+    }
+
+    private fun sendUris(uris: List<Uri>, peerIds: List<String>) {
         // Read while this activity still holds the read grant for the URIs.
         Thread {
             var sent = 0
@@ -47,14 +107,19 @@ class ShareFileActivity : Activity() {
                 val copy = copyToCache(uri)
                 when {
                     copy == null -> failed++
-                    ClipperSyncService.submitPath(copy.absolutePath, name, contentResolver.getType(uri)) -> sent++
+                    ClipperSyncService.submitPath(
+                        copy.absolutePath,
+                        name,
+                        contentResolver.getType(uri),
+                        peerIds,
+                    ) -> sent++
                     else -> {
                         copy.delete()
                         failed++
                     }
                 }
             }
-            Log.i(TAG, "Shared ${uris.size} file(s): $sent sent, $failed unreadable")
+            Log.i(TAG, "Shared ${uris.size} file(s) to ${peerIds.size} device(s): $sent sent, $failed unreadable")
             runOnUiThread {
                 val text = when {
                     sent > 0 && failed == 0 -> resources.getQuantityString(R.plurals.share_files_sent, sent, sent)

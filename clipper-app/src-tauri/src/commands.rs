@@ -212,6 +212,7 @@ pub async fn remove_paired_peer(
     }
 
     crate::tray::refresh_tray_global();
+    crate::notify_online_peers_changed(&state).await;
 
     Ok(())
 }
@@ -460,13 +461,25 @@ pub async fn set_clipboard(content: String) -> Result<()> {
         .map_err(ClipperError::Clipboard)
 }
 
-/// Copies a history entry back to the clipboard. Text is always available; an
-/// image only while it is still in the in-memory image cache.
-#[tauri::command]
-pub async fn copy_history_entry(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<()> {
+async fn enqueue_copied_history_content(
+    state: &AppState,
+    content: crate::clipboard::ClipContent,
+) {
+    let should_sync = match &content {
+        crate::clipboard::ClipContent::Text(_) => true,
+        crate::clipboard::ClipContent::Image(_) => state.settings.read().await.sync_images,
+    };
+    if !should_sync {
+        return;
+    }
+    if let Some(tx) = state.clipboard_tx.read().await.clone() {
+        let _ = tx
+            .send(crate::clipboard::ClipboardChange::local(content))
+            .await;
+    }
+}
+
+pub(crate) async fn copy_history_entry_inner(state: &AppState, id: &str) -> Result<()> {
     let entry = {
         let history = state.clipboard_history.read().await;
         history
@@ -481,6 +494,9 @@ pub async fn copy_history_entry(
             ClipperError::InvalidInput("This image is no longer available to copy".into())
         })?,
     };
+    if let Some(monitor) = state.clipboard_monitor.read().await.clone() {
+        monitor.set_last_hash(content.hash()).await;
+    }
     #[cfg(target_os = "android")]
     if crate::android_bridge::is_connected() {
         let ok = match &content {
@@ -488,11 +504,23 @@ pub async fn copy_history_entry(
             crate::clipboard::ClipContent::Image(img) => crate::android_bridge::write_image(img),
         };
         if ok {
+            enqueue_copied_history_content(state, content).await;
             return Ok(());
         }
     }
-    crate::clipboard::monitor::set_clipboard(&content)
-        .map_err(ClipperError::Clipboard)
+    crate::clipboard::monitor::set_clipboard(&content).map_err(ClipperError::Clipboard)?;
+    enqueue_copied_history_content(state, content).await;
+    Ok(())
+}
+
+/// Copies a history entry back to the clipboard. Text is always available; an
+/// image only while it is still in the in-memory image cache.
+#[tauri::command]
+pub async fn copy_history_entry(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<()> {
+    copy_history_entry_inner(&state, &id).await
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1241,6 +1269,7 @@ pub(crate) async fn finish_unlock(state: &AppState, manager: VaultManager) {
     }
     crate::sync_core::emit("vault-status", VaultStatus::Unlocked);
     crate::tray::refresh_tray_global();
+    crate::notify_online_peers_changed(state).await;
 }
 
 /// Keeps the vault key as the device unlock key when the setting allows it.
@@ -1414,6 +1443,7 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
     if let Some(monitor) = state.clipboard_monitor.write().await.take() {
         monitor.stop().await;
     }
+    state.clipboard_tx.write().await.take();
     crate::mark_services_stopped();
 
     // Destroy the vault files
@@ -1463,6 +1493,7 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
     // Emit vault status change
     let _ = app_handle.emit("vault-status", VaultStatus::NotSetup);
     crate::tray::refresh_tray_global();
+    crate::notify_online_peers_changed(&state).await;
 
     info!("Vault reset completed");
     Ok(())
@@ -1763,56 +1794,64 @@ async fn share_clipboard_content(
     let content_hash = hash_content(&content);
 
     // Get device info
-    let device_identity = state.device_identity.read().await;
-    let identity = device_identity
-        .as_ref()
-        .ok_or(ClipperError::NotInitialized)?;
+    let (device_id, device_name) = {
+        let device_identity = state.device_identity.read().await;
+        let identity = device_identity
+            .as_ref()
+            .ok_or(ClipperError::NotInitialized)?;
+        (identity.device_id.clone(), identity.device_name.clone())
+    };
 
-    // Check if we have any paired peers
-    let paired_peers = state.paired_peers.read().await;
-    if paired_peers.is_empty() {
-        return Err(ClipperError::Pairing("No paired peers".into()));
-    }
-
-    // Encrypt and send to EACH paired peer with their specific shared secret
-    let tx = state.network_command_tx.read().await;
-    let mut broadcast_count = 0;
-
-    for peer in paired_peers.iter() {
-        let encrypted = encrypt_content(content.as_bytes(), &peer.shared_secret)
-            .map_err(|e| ClipperError::Encryption(e.to_string()))?;
-
-        let msg = ClipboardMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            content_hash: content_hash.clone(),
-            encrypted_content: encrypted,
-            timestamp: Utc::now(),
-            origin_device_id: identity.device_id.clone(),
-            origin_device_name: identity.device_name.clone(),
-            content_type: None,
-            file_name: None,
-        };
-
-        // Send via network
-        if let Some(tx) = tx.as_ref() {
-            tx.send(NetworkCommand::BroadcastClipboard { message: msg })
-                .await
-                .map_err(|_| ClipperError::ChannelSend)?;
-            broadcast_count += 1;
+    let broadcast_count = {
+        // Check if we have any paired peers
+        let paired_peers = state.paired_peers.read().await;
+        if paired_peers.is_empty() {
+            return Err(ClipperError::Pairing("No paired peers".into()));
         }
-    }
+
+        // Encrypt and send to EACH paired peer with their specific shared secret
+        let tx = state.network_command_tx.read().await;
+        let mut broadcast_count = 0;
+
+        for peer in paired_peers.iter() {
+            let encrypted = encrypt_content(content.as_bytes(), &peer.shared_secret)
+                .map_err(|e| ClipperError::Encryption(e.to_string()))?;
+
+            let msg = ClipboardMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                content_hash: content_hash.clone(),
+                encrypted_content: encrypted,
+                timestamp: Utc::now(),
+                origin_device_id: device_id.clone(),
+                origin_device_name: device_name.clone(),
+                content_type: None,
+                file_name: None,
+            };
+
+            // Send via network
+            if let Some(tx) = tx.as_ref() {
+                tx.send(NetworkCommand::BroadcastClipboard { message: msg })
+                    .await
+                    .map_err(|_| ClipperError::ChannelSend)?;
+                broadcast_count += 1;
+            }
+        }
+
+        broadcast_count
+    };
 
     if broadcast_count == 0 {
         return Err(ClipperError::ChannelSend);
     }
 
     // Add to history (once, not per peer)
-    let entry = ClipboardEntry::new_local(content, &identity.device_id, &identity.device_name);
+    let entry = ClipboardEntry::new_local(content, &device_id, &device_name);
     state.add_clipboard_entry(entry.clone()).await;
 
     // Emit to frontend
     let _ = app_handle.emit("clipboard-sent", entry);
     crate::tray::refresh_tray_global();
+    crate::notify_online_peers_changed(&state).await;
 
     Ok(())
 }
@@ -1831,10 +1870,18 @@ pub async fn get_media_folders() -> Result<Vec<String>> {
     }
 }
 
+/// Currently online paired devices (ready to receive files).
+#[tauri::command]
+pub async fn get_online_peers(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::transfer::OnlinePeer>> {
+    Ok(crate::transfer::online_paired_peers(&state).await)
+}
+
 /// Sends files from disk (dropped on the window) to paired devices.
 /// Returns how many were sent; the first error is returned if none could be.
 #[tauri::command]
-pub async fn send_files(paths: Vec<String>) -> Result<usize> {
+pub async fn send_files(paths: Vec<String>, peer_ids: Option<Vec<String>>) -> Result<usize> {
     let mut sent = 0;
     let mut first_error = None;
     for path in paths {
@@ -1845,7 +1892,9 @@ pub async fn send_files(paths: Vec<String>) -> Result<usize> {
             .unwrap_or_else(|| "file".into());
         let result = match std::fs::metadata(&path) {
             Ok(m) if m.is_dir() => Err(format!("{} is a folder; send files instead", name)),
-            Ok(_) => crate::transfer::send_path(path, None, None, false).await,
+            Ok(_) => {
+                crate::transfer::send_path(path, None, None, false, peer_ids.clone()).await
+            }
             Err(e) => Err(format!("Cannot read {}: {}", name, e)),
         };
         match result {
@@ -1860,6 +1909,31 @@ pub async fn send_files(paths: Vec<String>) -> Result<usize> {
         (0, Some(e)) => Err(ClipperError::Network(e)),
         _ => Ok(sent),
     }
+}
+
+/// Brings up the main window with the file recipient picker for `paths`.
+#[tauri::command]
+pub async fn open_file_recipient_picker(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if state.device_identity.read().await.is_none() {
+        return Err(ClipperError::Network(
+            "Not ready yet: unlock the app first".into(),
+        ));
+    }
+    let peers = crate::transfer::online_paired_peers(&state).await;
+    if peers.is_empty() {
+        return Err(ClipperError::Network(
+            crate::transfer::ERR_NO_ONLINE_DEVICES.into(),
+        ));
+    }
+    crate::emit_pick_file_recipients(&app_handle, paths, peers);
+    Ok(())
 }
 
 /// Large incoming files waiting for the user's answer.
@@ -2089,4 +2163,123 @@ pub async fn pick_and_send_files(app_handle: AppHandle) -> Result<()> {
         let _ = app_handle;
     }
     Ok(())
+}
+
+#[cfg(desktop)]
+fn validate_received_file_path(path: &str) -> Result<()> {
+    let p = std::path::Path::new(path);
+    if !crate::drop_window::is_recent_received_path(p) {
+        return Err(ClipperError::InvalidInput("Unknown received file".into()));
+    }
+    if !p.exists() {
+        return Err(ClipperError::InvalidInput("File no longer exists".into()));
+    }
+    Ok(())
+}
+
+/// Open a recently received file with the system default handler.
+#[tauri::command]
+pub async fn open_received_file(app_handle: AppHandle, path: String) -> Result<()> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        validate_received_file_path(&path)?;
+        app_handle
+            .opener()
+            .open_path(&path, None::<&str>)
+            .map_err(|e| ClipperError::Storage(e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app_handle, path);
+        Err(ClipperError::NotSupported(
+            "Opening received files is not supported on this platform".into(),
+        ))
+    }
+}
+
+/// Reveal a recently received file in the system file manager.
+#[tauri::command]
+pub async fn reveal_received_file(app_handle: AppHandle, path: String) -> Result<()> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        validate_received_file_path(&path)?;
+        app_handle
+            .opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| ClipperError::Storage(e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app_handle, path);
+        Err(ClipperError::NotSupported(
+            "Opening received files is not supported on this platform".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::content::{ImageData, MIME_PNG};
+    use crate::clipboard::{ClipContent, ClipboardChange};
+    use tokio::sync::mpsc;
+
+    fn sample_image() -> ImageData {
+        ImageData {
+            mime: MIME_PNG.to_string(),
+            bytes: vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4],
+            width: 1,
+            height: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn enqueue_copied_history_content_sends_local_text() {
+        let state = AppState::new();
+        let (tx, mut rx) = mpsc::channel::<ClipboardChange>(4);
+        *state.clipboard_tx.write().await = Some(tx);
+
+        let content = ClipContent::Text("hello from history".to_string());
+        let expected_hash = content.hash();
+        enqueue_copied_history_content(&state, content.clone()).await;
+
+        let change = rx.try_recv().expect("expected text change to be enqueued");
+        assert!(change.is_local);
+        assert_eq!(change.content_hash, expected_hash);
+        assert_eq!(change.content, content);
+    }
+
+    #[tokio::test]
+    async fn enqueue_copied_history_content_sends_image_when_sync_images_enabled() {
+        let state = AppState::new();
+        let (tx, mut rx) = mpsc::channel::<ClipboardChange>(4);
+        *state.clipboard_tx.write().await = Some(tx);
+        state.settings.write().await.sync_images = true;
+
+        let content = ClipContent::Image(sample_image());
+        let expected_hash = content.hash();
+        enqueue_copied_history_content(&state, content.clone()).await;
+
+        let change = rx.try_recv().expect("expected image change to be enqueued");
+        assert!(change.is_local);
+        assert_eq!(change.content_hash, expected_hash);
+        assert_eq!(change.content, content);
+    }
+
+    #[tokio::test]
+    async fn enqueue_copied_history_content_skips_image_when_sync_images_disabled() {
+        let state = AppState::new();
+        let (tx, mut rx) = mpsc::channel::<ClipboardChange>(4);
+        *state.clipboard_tx.write().await = Some(tx);
+        state.settings.write().await.sync_images = false;
+
+        let content = ClipContent::Image(sample_image());
+        enqueue_copied_history_content(&state, content).await;
+
+        assert!(rx.try_recv().is_err());
+    }
 }

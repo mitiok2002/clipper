@@ -14,6 +14,27 @@ import { initPlatform, isMobile } from './utils/platform';
 import { getPendingShare } from 'tauri-plugin-clipper-share-api';
 import { applyTheme, getStoredTheme, initThemeListener } from './theme';
 
+// Load Chrome 80/83-compatible fallback stylesheet when WebView lacks oklch() or :where()
+if (
+  import.meta.env.PROD &&
+  (typeof CSS === 'undefined' ||
+    typeof CSS.supports !== 'function' ||
+    !CSS.supports('color', 'oklch(0 0 0)') ||
+    !CSS.supports('selector(:where(*))'))
+) {
+  const existing = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="main-"]');
+  const href = existing?.getAttribute('href') ?? '/assets/main.css';
+  const legacyHref = href.replace(/main-[^/]+\.css$/, 'main-legacy.css');
+  if (existing && legacyHref !== href) {
+    existing.href = legacyHref;
+  } else {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/assets/main-legacy.css';
+    document.head.appendChild(link);
+  }
+}
+
 // Apply stored theme before first render to avoid flash of wrong color scheme
 applyTheme(getStoredTheme());
 initThemeListener(() => store.get('settings').theme || 'system');

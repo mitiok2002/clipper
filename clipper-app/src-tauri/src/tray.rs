@@ -664,45 +664,45 @@ mod desktop {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
-            let entry = {
-                let history = state.clipboard_history.read().await;
-                history.iter().find(|e| e.id == entry_id).cloned()
-            };
-            let Some(entry) = entry else {
-                return;
-            };
-            let content = match entry.content_type {
-                None => crate::clipboard::ClipContent::Text(entry.content),
-                Some(_) => match state.cached_image(&entry.content_hash).await {
-                    Some(img) => img,
-                    None => {
-                        tracing::warn!("Cached image no longer available to copy from tray");
-                        return;
-                    }
-                },
-            };
-            let hash = content.hash();
-            if let Some(monitor) = state.clipboard_monitor.read().await.as_ref().cloned() {
-                monitor.set_last_hash(hash).await;
-            }
-            if let Err(e) = crate::clipboard::monitor::set_clipboard(&content) {
+            if let Err(e) = crate::commands::copy_history_entry_inner(&state, &entry_id).await {
                 tracing::warn!("Failed to copy recent item from tray: {}", e);
             }
         });
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn send_picked_files(paths: Vec<std::path::PathBuf>) {
+    fn send_picked_files(app: AppHandle, paths: Vec<std::path::PathBuf>) {
         if paths.is_empty() {
             return;
         }
         tauri::async_runtime::spawn(async move {
-            for path in paths {
-                if let Err(e) =
-                    crate::transfer::send_path(path.clone(), None, None, false).await
-                {
-                    tracing::warn!("Failed to send file {} from tray: {}", path.display(), e);
+            let state = crate::sync_core::state();
+            if state.device_identity.read().await.is_none() {
+                crate::drop_window::hide_drop_window(&app);
+                crate::show_main_window(&app);
+                return;
+            }
+            let peers = crate::transfer::online_paired_peers(state).await;
+            if peers.is_empty() {
+                crate::drop_window::hide_drop_window(&app);
+                crate::show_main_window(&app);
+                let _ = app.emit("file-send-error", crate::transfer::ERR_NO_ONLINE_DEVICES);
+            } else if peers.len() == 1 {
+                let target = Some(vec![peers[0].peer_id.clone()]);
+                for path in paths {
+                    if let Err(e) =
+                        crate::transfer::send_path(path.clone(), None, None, false, target.clone())
+                            .await
+                    {
+                        tracing::warn!("Failed to send file {} from tray: {}", path.display(), e);
+                    }
                 }
+            } else {
+                let string_paths: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                crate::emit_pick_file_recipients(&app, string_paths, peers);
             }
         });
     }
@@ -711,7 +711,8 @@ mod desktop {
     pub fn open_send_file_dialog(app: &AppHandle) {
         #[cfg(target_os = "macos")]
         {
-            let _ = app.run_on_main_thread(|| {
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
                 use objc2::MainThreadMarker;
                 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
 
@@ -734,18 +735,21 @@ mod desktop {
                             paths.push(std::path::PathBuf::from(p.to_string()));
                         }
                     }
-                    send_picked_files(paths);
+                    send_picked_files(app_for_main, paths);
                 }
             });
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = app;
+            let app_for_picker = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(paths) =
                     tokio::task::spawn_blocking(crate::windows_dialogs::pick_files).await
                 {
-                    send_picked_files(paths.into_iter().map(std::path::PathBuf::from).collect());
+                    send_picked_files(
+                        app_for_picker,
+                        paths.into_iter().map(std::path::PathBuf::from).collect(),
+                    );
                 }
             });
         }

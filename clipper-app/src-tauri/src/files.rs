@@ -11,10 +11,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 
-/// Sends a file given as bytes to every paired device (see `transfer`).
+/// Sends a file given as bytes to paired devices (see `transfer`).
 #[cfg_attr(desktop, allow(dead_code))]
-pub async fn send_file(name: &str, mime: Option<&str>, bytes: Vec<u8>) -> Result<usize, String> {
-    crate::transfer::send_bytes(name, mime, bytes).await
+pub async fn send_file(
+    name: &str,
+    mime: Option<&str>,
+    bytes: Vec<u8>,
+    target_peer_ids: Option<Vec<String>>,
+) -> Result<usize, String> {
+    crate::transfer::send_bytes(name, mime, bytes, target_peer_ids).await
 }
 
 /// MIME type from the file extension, for receivers that care (Android Downloads).
