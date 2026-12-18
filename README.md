@@ -35,6 +35,10 @@
 
 ## English
 
+> Clipper started as a personal project to solve seamless clipboard syncing across **Android**, **macOS**, and **Windows**.
+>
+> Real-time sync works over the **same local Wi-Fi network**, though devices don't need to be online at the same time: if another device is asleep or away, recent copies stay queued for **24 hours** and arrive automatically once it reconnects to the same Wi-Fi. Along the way, it also solved fast file transfers between devices. No cloud storage or third-party servers — strictly direct, encrypted device-to-device transfer.
+
 ### Download
 
 Grab the latest installers and packages from [GitHub Releases](https://github.com/mitiok2002/clipper/releases/latest):
@@ -166,6 +170,10 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 ---
 
 ## Русский
+
+> Проект изначально делался для себя — чтобы решить задачу бесшовной синхронизации буфера обмена между **Android**, **macOS** и **Windows**.
+>
+> В реальном времени устройства синхронизируются в **одной локальной Wi-Fi сети**, но находиться в ней одновременно не обязательно: если второе устройство было офлайн или в другой сети, скопированные записи хранятся **24 часа** и автоматически «долетают» при возвращении в общую Wi-Fi сеть. Попутно решилась и задача быстрой передачи файлов между устройствами. Никакого хранения данных в облаках — только прямая зашифрованная передача с устройства на устройство.
 
 ### Скачать
 
