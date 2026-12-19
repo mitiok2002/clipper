@@ -2069,12 +2069,19 @@ pub struct AccessibilityStatus {
 pub async fn get_accessibility_status() -> Result<AccessibilityStatus> {
     #[cfg(target_os = "android")]
     {
-        let (enabled, sideloaded) = crate::android_bridge::accessibility_status();
-        Ok(AccessibilityStatus {
-            applicable: true,
-            enabled,
-            sideloaded,
-        })
+        if let Some((enabled, sideloaded)) = crate::android_bridge::accessibility_status() {
+            Ok(AccessibilityStatus {
+                applicable: true,
+                enabled,
+                sideloaded,
+            })
+        } else {
+            Ok(AccessibilityStatus {
+                applicable: false,
+                enabled: true,
+                sideloaded: false,
+            })
+        }
     }
     #[cfg(not(target_os = "android"))]
     {

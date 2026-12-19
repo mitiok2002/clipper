@@ -297,6 +297,9 @@ static FOLDER_PICKER: Mutex<Option<tokio::sync::oneshot::Sender<Option<String>>>
 /// Whether Android biometric authentication is available as reported by ClipperSyncService.
 static BIOMETRIC_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether ClipperSyncService has reported accessibility status at least once.
+static ACCESSIBILITY_KNOWN: AtomicBool = AtomicBool::new(false);
+
 /// Whether the Accessibility Service is enabled as reported by ClipperSyncService.
 static ACCESSIBILITY_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -320,11 +323,14 @@ pub fn is_biometric_available() -> bool {
     BIOMETRIC_AVAILABLE.load(Ordering::SeqCst)
 }
 
-pub fn accessibility_status() -> (bool, bool) {
-    (
+pub fn accessibility_status() -> Option<(bool, bool)> {
+    if !ACCESSIBILITY_KNOWN.load(Ordering::SeqCst) {
+        return None;
+    }
+    Some((
         ACCESSIBILITY_ENABLED.load(Ordering::SeqCst),
         ACCESSIBILITY_SIDELOADED.load(Ordering::SeqCst),
-    )
+    ))
 }
 
 #[cfg(target_os = "android")]
@@ -751,6 +757,7 @@ async fn handle_incoming(
         }) => {
             ACCESSIBILITY_ENABLED.store(enabled, Ordering::SeqCst);
             ACCESSIBILITY_SIDELOADED.store(sideloaded, Ordering::SeqCst);
+            ACCESSIBILITY_KNOWN.store(true, Ordering::SeqCst);
             crate::sync_core::emit(
                 "accessibility-status",
                 serde_json::json!({

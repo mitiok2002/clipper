@@ -353,7 +353,7 @@ class ClipperSyncService : Service() {
         while (running) {
             val path = socketCandidates().firstOrNull { it.exists() }
             if (path == null) {
-                Thread.sleep(2000)
+                Thread.sleep(250)
                 continue
             }
             try {
