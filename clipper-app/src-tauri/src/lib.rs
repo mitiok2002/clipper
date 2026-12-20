@@ -368,6 +368,11 @@ pub fn run() {
                     });
                 }
 
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => {
+                    show_main_window(app_handle);
+                }
+
                 // Desktop & Mobile: Flush vault on app exit (safety net)
                 // NOTE: With flush-on-write pattern, data should already be persisted.
                 // This blocking flush ensures any missed mutations are saved before exit.
