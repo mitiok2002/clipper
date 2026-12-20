@@ -354,6 +354,52 @@ pub(crate) fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8
     Some(out)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn maybe_normalize_dibv5(dib: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if dib.len() >= 124 {
+        let header_size = u32::from_le_bytes(dib[0..4].try_into().unwrap()) as usize;
+        let bit_count = u16::from_le_bytes(dib[14..16].try_into().unwrap());
+        let compression = u32::from_le_bytes(dib[16..20].try_into().unwrap());
+        let r_mask = u32::from_le_bytes(dib[40..44].try_into().unwrap());
+        let g_mask = u32::from_le_bytes(dib[44..48].try_into().unwrap());
+        let b_mask = u32::from_le_bytes(dib[48..52].try_into().unwrap());
+        let a_mask = u32::from_le_bytes(dib[52..56].try_into().unwrap());
+
+        // Chromium/Electron apps emit 32-bit BI_RGB DIBV5 headers with an alpha mask
+        // and no extra 12-byte bitmask block after the header. Converting to a 56-byte
+        // BITMAPV3HEADER avoids image::codecs::bmp skipping 12 pixel bytes on V5 BI_BITFIELDS.
+        if header_size >= 124
+            && header_size <= dib.len()
+            && bit_count == 32
+            && compression == 0
+            && a_mask == 0xff00_0000
+        {
+            let mut out = Vec::with_capacity(56 + (dib.len() - header_size));
+            out.extend_from_slice(&dib[..56]);
+            out[0..4].copy_from_slice(&56u32.to_le_bytes()); // BITMAPV3HEADER
+            out[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+            if r_mask == 0 && g_mask == 0 && b_mask == 0 {
+                out[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+                out[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+                out[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+            }
+            out.extend_from_slice(&dib[header_size..]);
+            return std::borrow::Cow::Owned(out);
+        }
+    }
+    std::borrow::Cow::Borrowed(dib)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    use image::codecs::bmp::BmpDecoder;
+
+    let normalized = maybe_normalize_dibv5(dib);
+    let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(&*normalized)).ok()?;
+    let rgba = image::DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
+    rgba_to_png(rgba.as_raw(), rgba.width(), rgba.height())
+}
+
 /// Puts received content on this device's clipboard.
 pub fn set_clipboard(content: &ClipContent) -> Result<(), String> {
     match content {
@@ -549,5 +595,50 @@ mod tests {
         assert_eq!(parsed.width, 2);
         assert_eq!(parsed.height, 2);
         assert_eq!(parsed.mime, super::super::content::MIME_PNG);
+    }
+
+    #[test]
+    fn dib_to_png_decodes_24bit_dib_without_file_header() {
+        let mut dib = vec![0u8; 40 + 16];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // biWidth
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes()); // biHeight
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes()); // biBitCount
+        dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        dib[20..24].copy_from_slice(&16u32.to_le_bytes()); // biSizeImage
+        // Row 0 (bottom): blue, green + 2 bytes padding
+        dib[40..46].copy_from_slice(&[255, 0, 0, 0, 255, 0]);
+        // Row 1 (top): red, white + 2 bytes padding
+        dib[48..54].copy_from_slice(&[0, 0, 255, 255, 255, 255]);
+
+        let png = dib_to_png(&dib).expect("DIB should decode to PNG");
+        let parsed = super::super::content::ImageData::from_encoded(png)
+            .expect("ImageData should parse decoded PNG");
+        assert_eq!(parsed.width, 2);
+        assert_eq!(parsed.height, 2);
+        assert_eq!(parsed.mime, super::super::content::MIME_PNG);
+    }
+
+    #[test]
+    fn dib_to_png_preserves_alpha_for_32bit_dibv5_bi_rgb() {
+        let mut dib = vec![0u8; 124 + 4];
+        dib[0..4].copy_from_slice(&124u32.to_le_bytes()); // bV5Size
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes()); // bV5Width
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes()); // bV5Height
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // bV5Planes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // bV5BitCount
+        dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes()); // bV5SizeImage
+        dib[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes()); // bV5AlphaMask
+        dib[56..60].copy_from_slice(&0x7352_4742u32.to_le_bytes()); // LCS_sRGB
+        dib[124..128].copy_from_slice(&[0x11, 0x22, 0x33, 0x80]); // BGRA
+
+        let png = dib_to_png(&dib).expect("DIBV5 should decode to PNG");
+        let decoded = image::load_from_memory(&png)
+            .expect("PNG should decode")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (1, 1));
+        assert_eq!(decoded.get_pixel(0, 0).0, [0x33, 0x22, 0x11, 0x80]);
     }
 }
