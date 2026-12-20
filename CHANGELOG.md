@@ -2,6 +2,17 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.9.5] - 2026-12-20
+
+### Added
+
+- **Redesigned In-App Release Notes & "What's New" Modal:** Update cards in **Settings → About** and the **Home** banner now show clean category-dotted highlight titles instead of raw Markdown, with a dedicated scrollable **What's new** modal grouping changes by localized category badges, a direct **View on GitHub** link, and live download progress in the footer.
+
+### Fixed
+
+- **Windows Clipboard Preserved After Screenshots:** Eliminated the Win32 `OpenClipboard` lock contention during PNG/DIB decoding by copying raw image bytes under a sub-millisecond clipboard lock, adding a brief 350 ms settle window before reading new images, and decoding off-lock — fixing screenshots from **Yandex Disk** and **Windows Snipping Tool** (`Win + Shift + S`) disappearing from `Ctrl + V` and `Win + V`.
+- **Android Cold-Start Accessibility Banner Flash:** Wait for the first real status report from `ClipperSyncService` before showing the "Enable Accessibility" banner on Android startup and cut initial sync-service socket retry latency from 2000 ms to 250 ms.
+
 ## [0.9.4] - 2026-12-17
 
 ### Added
@@ -59,6 +70,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
 
+[0.9.5]: https://github.com/mitiok2002/clipper/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/mitiok2002/clipper/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/mitiok2002/clipper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/mitiok2002/clipper/compare/v0.9.1...v0.9.2
