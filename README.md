@@ -88,6 +88,8 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 > App data and the encrypted vault on Windows are stored at:
 > `%APPDATA%\io.github.mitiok2002.clipper`
 
+> **Tip — Avoid conflicting clipboard sync tools:** If copied screenshots appear in Clipper's history but immediately stop pasting via `Ctrl+V` (getting overwritten with a blank space), disable duplicate phone↔PC clipboard syncing in other apps such as **Windows Phone Link** (*Settings → Features → Cross-device copy and paste*), **HONOR PC Manager / MagicRing**, **Huawei Share**, **Samsung Flow**, **KDE Connect**, or **Windows Cloud Clipboard / SwiftKey**.
+
 #### 3. Android
 
 > Because the Android build is sideloaded from an `.apk`, Android requires confirming installation and enabling the Accessibility Service for background clipboard monitoring.
@@ -223,6 +225,8 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 > Данные и зашифрованное хранилище на Windows хранятся в:
 > `%APPDATA%\io.github.mitiok2002.clipper`
+
+> **Совет — конфликт с другими синхронизаторами буфера:** если скриншоты появляются в истории Clipper, но сразу перестают вставляться по `Ctrl+V` (перетираются пробелом), отключите дублирующую синхронизацию буфера между телефоном и ПК в других программах: **Windows «Связь с телефоном» (Phone Link)** (*Настройки → Функции → Копирование и вставка между устройствами*), **HONOR PC Manager / MagicRing**, **Huawei Share**, **Samsung Flow**, **KDE Connect** или облачной синхронизации **Windows / SwiftKey**.
 
 #### 3. Android
 
