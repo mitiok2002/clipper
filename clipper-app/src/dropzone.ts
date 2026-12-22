@@ -32,7 +32,23 @@ let receivedFile: DropzoneReceivedFilePayload | null = null;
 let receivedRemainingMs = RECEIVED_DISPLAY_MS;
 let receivedCountdownStartedAt: number | null = null;
 let isHoveringReceived = false;
+let revealRafId = 0;
 const transfers = new Map<string, TransferProgress>();
+
+function animateShellReveal(): void {
+  const shell = rootEl?.querySelector<HTMLElement>('.island-shell');
+  if (!shell) return;
+  if (revealRafId) {
+    cancelAnimationFrame(revealRafId);
+    revealRafId = 0;
+  }
+  shell.classList.remove('is-visible');
+  void shell.offsetWidth;
+  revealRafId = requestAnimationFrame(() => {
+    revealRafId = 0;
+    if (shell.isConnected) shell.classList.add('is-visible');
+  });
+}
 
 function resolvePos(position: DropWindowPosition, platform: DropzoneStatePayload['platform']): ResolvedPos {
   if (position === 'edge') {
@@ -280,7 +296,7 @@ function renderNotchContent(): string {
         </div>
       </div>
       <div class="notch-track">
-        <div class="notch-fill" style="width: ${pct}%;"></div>
+        <div class="notch-fill" style="transform: scaleX(${pct / 100});"></div>
       </div>
     `;
   }
@@ -327,7 +343,7 @@ function renderSideContent(): string {
     return `
       ${spinnerSvg(14)}
       <div class="side-vtrack">
-        <div class="side-vfill" style="height: ${pct}%;"></div>
+        <div class="side-vfill" style="transform: scaleY(${pct / 100});"></div>
       </div>
       <div class="side-sending-bottom">
         <span class="side-pct">${pct}%</span>
@@ -424,6 +440,26 @@ function render(): void {
   const existingBody = existingShell?.querySelector<HTMLElement>('.island-body');
   if (existingShell && existingBody && existingShell.dataset.pos === pos) {
     existingBody.className = `island-body ${bodyClasses}`;
+    if (existingBody.dataset.phase === 'sending' && phase === 'sending') {
+      const pct = computeAggregatePct();
+      if (isSide) {
+        const fill = existingBody.querySelector<HTMLElement>('.side-vfill');
+        if (fill) fill.style.transform = `scaleY(${pct / 100})`;
+        const pctEl = existingBody.querySelector<HTMLElement>('.side-pct');
+        if (pctEl) pctEl.textContent = `${pct}%`;
+      } else {
+        const fill = existingBody.querySelector<HTMLElement>('.notch-fill');
+        if (fill) fill.style.transform = `scaleX(${pct / 100})`;
+        const pctEl = existingBody.querySelector<HTMLElement>('.notch-pct');
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        const titleEl = existingBody.querySelector<HTMLElement>('.notch-title');
+        if (titleEl) titleEl.textContent = t('dropzone.sending');
+      }
+      existingBody.dataset.phase = phase;
+      bindShelfHover(existingBody);
+      return;
+    }
+    existingBody.dataset.phase = phase;
     existingBody.innerHTML = bodyHtml;
     bindShelfHover(existingBody);
     return;
@@ -431,9 +467,9 @@ function render(): void {
 
   const [earBefore, earAfter] = earPairHtml(pos);
   rootEl.innerHTML = `
-    <div class="island-shell" data-pos="${pos}">
+    <div class="island-shell is-visible" data-pos="${pos}">
       ${earBefore}
-      <div class="island-body ${bodyClasses}" id="drop-shelf">${bodyHtml}</div>
+      <div class="island-body ${bodyClasses}" id="drop-shelf" data-phase="${phase}">${bodyHtml}</div>
       ${earAfter}
     </div>
   `;
@@ -634,6 +670,9 @@ async function init(): Promise<void> {
     }
 
     render();
+    if (phase !== 'sending') {
+      animateShellReveal();
+    }
   });
 
   await listen<DropzoneReceivedFilePayload>('dropzone-file-received', (event) => {
@@ -653,6 +692,7 @@ async function init(): Promise<void> {
     document.documentElement.dataset.pos = payload.platform === 'macos' ? 'top' : 'bottom';
 
     render();
+    animateShellReveal();
     startReceivedCountdown();
   });
 

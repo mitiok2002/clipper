@@ -45,6 +45,17 @@ export function applyTheme(mode: AppTheme): void {
     meta.setAttribute('content', resolved);
   }
 
+  const themeColor = resolved === 'light' ? '#f4f5f7' : '#111113';
+  const themeColorMetas = document.querySelectorAll('meta[name="theme-color"]');
+  if (themeColorMetas.length > 0) {
+    themeColorMetas.forEach((el) => el.setAttribute('content', themeColor));
+  } else {
+    const themeColorMeta = document.createElement('meta');
+    themeColorMeta.setAttribute('name', 'theme-color');
+    themeColorMeta.setAttribute('content', themeColor);
+    document.head.appendChild(themeColorMeta);
+  }
+
   try {
     localStorage.setItem(THEME_STORAGE_KEY, mode);
   } catch {

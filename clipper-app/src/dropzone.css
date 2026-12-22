@@ -1,3 +1,9 @@
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-island: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-press: 160ms;
+}
+
 html,
 body {
   background: transparent !important;
@@ -46,26 +52,44 @@ html[data-pos='right'] #dropzone-root {
 
 .island-shell {
   display: flex;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    transform 260ms var(--ease-island),
+    opacity 220ms var(--ease-island);
 }
 
 html[data-pos='top'] .island-shell {
   flex-direction: row;
   align-items: flex-start;
+  transform-origin: top center;
+  transform: translate3d(0, -14px, 0) scale(0.95);
 }
 
 html[data-pos='bottom'] .island-shell {
   flex-direction: row;
   align-items: flex-end;
+  transform-origin: bottom center;
+  transform: translate3d(0, 14px, 0) scale(0.95);
 }
 
 html[data-pos='left'] .island-shell {
   flex-direction: column;
   align-items: flex-start;
+  transform-origin: left center;
+  transform: translate3d(-14px, 0, 0) scale(0.95);
 }
 
 html[data-pos='right'] .island-shell {
   flex-direction: column;
   align-items: flex-end;
+  transform-origin: right center;
+  transform: translate3d(14px, 0, 0) scale(0.95);
+}
+
+html[data-pos] .island-shell.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
 .island-ear {
@@ -81,9 +105,8 @@ html[data-pos='right'] .island-shell {
   color: #f8fafc;
   box-sizing: border-box;
   transition:
-    width 0.18s ease,
-    min-height 0.18s ease,
-    box-shadow 0.16s ease;
+    width 260ms var(--ease-island),
+    min-height 260ms var(--ease-island);
 }
 
 .notch-body.is-received {
@@ -132,7 +155,6 @@ html[data-pos='bottom'] .notch-body.is-received {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  transition: box-shadow 0.16s ease;
 }
 
 html[data-pos='left'] .side-body {
@@ -230,8 +252,9 @@ html[data-pos='right'] .side-body {
   font-size: 13px;
   line-height: 1;
   transition:
-    background 0.14s ease,
-    color 0.14s ease;
+    background 140ms ease,
+    color 140ms ease,
+    transform var(--duration-press) var(--ease-out);
 }
 
 .notch-close {
@@ -250,6 +273,11 @@ html[data-pos='right'] .side-body {
   color: #f8fafc;
 }
 
+.notch-close:active,
+.tiny-close:active {
+  transform: scale(0.95);
+}
+
 .notch-track {
   width: 100%;
   height: 3px;
@@ -260,11 +288,14 @@ html[data-pos='right'] .side-body {
 }
 
 .notch-fill {
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #14b8a6, #2dd4bf);
   box-shadow: 0 0 8px rgba(45, 212, 191, 0.65);
-  transition: width 0.14s ease-out;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 140ms var(--ease-out);
 }
 
 .received-header {
@@ -336,10 +367,10 @@ html[data-pos='right'] .side-body {
   overflow: hidden;
   text-overflow: ellipsis;
   transition:
-    background 0.14s ease,
-    border-color 0.14s ease,
-    color 0.14s ease,
-    transform 0.1s ease;
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform var(--duration-press) var(--ease-out);
 }
 
 .received-btn-primary {
@@ -365,7 +396,7 @@ html[data-pos='right'] .side-body {
 
 .received-btn-primary:active,
 .received-btn-secondary:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .received-timer-track {
@@ -412,10 +443,13 @@ html[data-pos='right'] .side-body {
 
 .side-vfill {
   width: 100%;
+  height: 100%;
   border-radius: 999px;
   background: linear-gradient(0deg, #14b8a6 0%, #2dd4bf 100%);
   box-shadow: 0 0 8px rgba(45, 212, 191, 0.7);
-  transition: height 0.14s ease-out;
+  transform-origin: center bottom;
+  transform: scaleY(0);
+  transition: transform 140ms var(--ease-out);
 }
 
 .side-vertical-cue {
@@ -491,14 +525,35 @@ html[data-pos='right'] .side-body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .island-shell {
+    transform: none !important;
+    transition: opacity 140ms ease !important;
+  }
+
   .notch-body,
-  .side-body,
-  .notch-fill,
-  .side-vfill,
-  .island-spinner,
+  .island-icon {
+    transition: none !important;
+  }
+
+  .island-spinner {
+    animation: none !important;
+  }
+
+  .notch-close,
+  .tiny-close,
   .received-btn-primary,
   .received-btn-secondary {
-    animation: none !important;
-    transition: none !important;
+    transition:
+      background 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .is-drag-over .island-icon,
+  .notch-close:active,
+  .tiny-close:active,
+  .received-btn-primary:active,
+  .received-btn-secondary:active {
+    transform: none;
   }
 }

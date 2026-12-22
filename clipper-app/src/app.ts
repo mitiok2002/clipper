@@ -111,6 +111,11 @@ class App {
   private fileRecipientPickerCleanup: (() => void) | null = null;
   private unpairConfirmCleanup: (() => void) | null = null;
   private releaseNotesModalCleanup: (() => void) | null = null;
+  private copyResetTimers = new WeakMap<HTMLElement, number>();
+  private pendingCopyPromote: { oldId: string; contentHash: string; oldTop: number | null; at: number } | null = null;
+  private pairingModalCloseTimer: number | null = null;
+  private clearHistoryModalCloseTimer: number | null = null;
+  private resetModalCloseTimer: number | null = null;
   private resolvedReceivedFilesDir = '';
   private resolvedForRaw: string | null = null;
   private updatePhase: UpdateProgressPayload['phase'] | null = null;
@@ -321,9 +326,57 @@ class App {
    * This is called once during init, not on every re-render.
    */
   private setupDelegatedListeners(): void {
+    // Handle Escape key for declarative modals (Clear History, Reset App, Pairing PIN)
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (this.shortcutRecordingCleanup) return;
+      if (
+        document.getElementById('image-preview-lightbox') ||
+        document.getElementById('file-recipient-picker-modal') ||
+        document.getElementById('unpair-confirm-modal') ||
+        document.getElementById('release-notes-modal')
+      ) {
+        return;
+      }
+
+      if (store.get('showClearHistoryConfirm')) {
+        e.preventDefault();
+        store.set('showClearHistoryConfirm', false);
+        return;
+      }
+
+      if (store.get('showResetConfirmation')) {
+        e.preventDefault();
+        this.closeResetConfirmation();
+        return;
+      }
+
+      if (store.get('showPairingModal')) {
+        const cancelBtn = document.getElementById('btn-cancel-pairing') as HTMLButtonElement | null;
+        const rejectBtn = document.getElementById('btn-reject-pairing') as HTMLButtonElement | null;
+        const actionBtn = cancelBtn ?? rejectBtn;
+        if (actionBtn && !actionBtn.disabled) {
+          e.preventDefault();
+          actionBtn.click();
+        }
+      }
+    });
+
     // Handle all click events via delegation
     this.root.addEventListener('click', async (e) => {
       const target = e.target as HTMLElement;
+
+      // Backdrop click dismiss for declarative modals
+      if (target.classList.contains('modal-overlay')) {
+        if (target.closest('#clear-history-modal')) {
+          store.set('showClearHistoryConfirm', false);
+          return;
+        }
+        if (target.id === 'reset-confirmation-modal') {
+          this.closeResetConfirmation();
+          return;
+        }
+      }
 
       // Navigation
       const navEl = target.closest('[data-nav]');
@@ -390,23 +443,40 @@ class App {
         const history = store.get('clipboardHistory');
         const item = history.find((h) => h.id === id);
         if (item) {
+          const cardEl = copyEl.closest('.clipboard-item') as HTMLElement | null;
+          this.pendingCopyPromote = {
+            oldId: item.id,
+            contentHash: item.content_hash,
+            oldTop: cardEl ? cardEl.getBoundingClientRect().top : null,
+            at: Date.now(),
+          };
           try {
             await commands.copyHistoryEntry(item.id);
           } catch (error) {
+            this.pendingCopyPromote = null;
             store.addToast(getErrorMessage(error), 'error');
             return;
           }
 
           // Visual feedback: change to checkmark with green tint
+          // (if renderClipboardHistory already replaced this card with a promoted copy, skip the detached node)
           const button = copyEl as HTMLElement;
-          button.innerHTML = icon('check', 16);
-          button.classList.add('copied');
+          if (button.isConnected) {
+            const existingTimer = this.copyResetTimers.get(button);
+            if (existingTimer !== undefined) {
+              window.clearTimeout(existingTimer);
+            }
+            button.innerHTML = icon('check', 16);
+            button.classList.add('copied');
 
-          // Revert after 800ms
-          setTimeout(() => {
-            button.innerHTML = icon('copy', 16);
-            button.classList.remove('copied');
-          }, 800);
+            // Revert after 800ms
+            const timer = window.setTimeout(() => {
+              this.copyResetTimers.delete(button);
+              button.innerHTML = icon('copy', 16);
+              button.classList.remove('copied');
+            }, 800);
+            this.copyResetTimers.set(button, timer);
+          }
         }
         return;
       }
@@ -920,7 +990,7 @@ class App {
 
       // Reset confirmation: Cancel button
       if (target.closest('#btn-reset-cancel')) {
-        store.set('showResetConfirmation', false);
+        this.closeResetConfirmation();
         return;
       }
 
@@ -1497,6 +1567,231 @@ class App {
       },
       true,
     ); // Use capture to ensure we get the event
+
+    this.setupBottomSheetSwipe();
+  }
+
+  private setupBottomSheetSwipe(): void {
+    const mobileQuery = window.matchMedia('(max-width: 540px)');
+
+    let active: {
+      mode: 'touch' | 'mouse';
+      overlay: HTMLElement;
+      content: HTMLElement;
+      startX: number;
+      startY: number;
+      lastY: number;
+      locked: boolean;
+      samples: Array<{ y: number; t: number }>;
+    } | null = null;
+
+    const interactiveSelector = 'input, textarea, select, button, a, label';
+
+    const getTargetElement = (target: EventTarget | null): HTMLElement | null => {
+      if (target instanceof HTMLElement) return target;
+      if (target instanceof Node) return target.parentElement;
+      return null;
+    };
+
+    const hasScrolledAncestor = (target: HTMLElement, boundary: HTMLElement): boolean => {
+      let node: HTMLElement | null = target;
+      while (node) {
+        if (node.scrollHeight > node.clientHeight + 1 && node.scrollTop > 0) {
+          return true;
+        }
+        if (node === boundary) break;
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const beginDrag = (mode: 'touch' | 'mouse', target: HTMLElement | null, x: number, y: number): boolean => {
+      if (active || !mobileQuery.matches || !target) return false;
+      if (mode === 'mouse' && target.closest(interactiveSelector)) return false;
+      const content = target.closest('.modal-content') as HTMLElement | null;
+      if (!content) return false;
+      const overlay = content.closest('.modal-overlay.modal-open:not(.modal-closing)') as HTMLElement | null;
+      if (!overlay) return false;
+      if (mode === 'touch' && hasScrolledAncestor(target, content)) return false;
+
+      active = {
+        mode,
+        overlay,
+        content,
+        startX: x,
+        startY: y,
+        lastY: y,
+        locked: false,
+        samples: [{ y, t: performance.now() }],
+      };
+      return true;
+    };
+
+    const moveDrag = (mode: 'touch' | 'mouse', x: number, y: number, e: Event): void => {
+      if (!active || active.mode !== mode) return;
+      if (!active.overlay.isConnected || !active.content.isConnected) {
+        active = null;
+        return;
+      }
+
+      const dx = x - active.startX;
+      const dy = y - active.startY;
+
+      if (!active.locked) {
+        if (dy < -6 || (Math.abs(dx) > 6 && Math.abs(dx) >= Math.abs(dy))) {
+          active = null;
+          return;
+        }
+        if (dy > 6 && Math.abs(dy) > Math.abs(dx)) {
+          active.locked = true;
+          active.overlay.setAttribute('data-swiping', '');
+        } else {
+          return;
+        }
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      active.lastY = y;
+      const now = performance.now();
+      active.samples.push({ y, t: now });
+      while (active.samples.length > 1 && now - active.samples[0].t > 100) {
+        active.samples.shift();
+      }
+
+      const sheetHeight = active.content.offsetHeight || 300;
+      if (dy >= 0) {
+        active.content.style.transform = `translateY(${dy}px)`;
+        active.overlay.style.opacity = String(Math.max(0.15, 1 - dy / Math.max(240, sheetHeight)));
+      } else {
+        const damped = Math.max(-18, dy * 0.15);
+        active.content.style.transform = `translateY(${damped}px)`;
+        active.overlay.style.opacity = '';
+      }
+    };
+
+    const snapBack = (overlay: HTMLElement, content: HTMLElement): void => {
+      void content.offsetHeight;
+      content.style.transform = '';
+      overlay.style.opacity = '';
+    };
+
+    const endDrag = (mode: 'touch' | 'mouse', cancelled = false): void => {
+      if (!active || active.mode !== mode) return;
+      const current = active;
+      active = null;
+
+      const { overlay, content, locked, startY, lastY, samples } = current;
+      if (!locked) return;
+
+      overlay.removeAttribute('data-swiping');
+      if (!overlay.isConnected || !content.isConnected) return;
+
+      const dy = lastY - startY;
+      const now = performance.now();
+      while (samples.length > 1 && now - samples[0].t > 120) {
+        samples.shift();
+      }
+      let vy = 0;
+      if (samples.length >= 2) {
+        const first = samples[0];
+        const last = samples[samples.length - 1];
+        vy = (last.y - first.y) / Math.max(1, last.t - first.t);
+      }
+
+      const sheetHeight = content.offsetHeight || 300;
+      const shouldDismiss = !cancelled && (dy > Math.max(80, sheetHeight * 0.28) || (dy > 24 && vy > 0.35));
+
+      if (!shouldDismiss) {
+        snapBack(overlay, content);
+        return;
+      }
+
+      let dismissed = false;
+      if (overlay.id === 'file-recipient-picker-modal') {
+        if (this.fileRecipientPickerCleanup) {
+          this.fileRecipientPickerCleanup();
+          dismissed = true;
+        }
+      } else if (overlay.id === 'unpair-confirm-modal') {
+        if (this.unpairConfirmCleanup) {
+          this.unpairConfirmCleanup();
+          dismissed = true;
+        }
+      } else if (overlay.id === 'release-notes-modal') {
+        if (this.releaseNotesModalCleanup) {
+          this.releaseNotesModalCleanup();
+          dismissed = true;
+        }
+      } else if (overlay.id === 'reset-confirmation-modal') {
+        this.closeResetConfirmation();
+        dismissed = true;
+      } else if (overlay.closest('#clear-history-modal')) {
+        store.set('showClearHistoryConfirm', false);
+        dismissed = true;
+      } else if (overlay.closest('#pairing-modal')) {
+        const actionBtn =
+          overlay.querySelector<HTMLButtonElement>('#btn-cancel-pairing') ??
+          overlay.querySelector<HTMLButtonElement>('#btn-reject-pairing');
+        if (actionBtn && !actionBtn.disabled) {
+          overlay.classList.add('modal-closing');
+          overlay.classList.remove('modal-open');
+          actionBtn.click();
+          dismissed = true;
+        }
+      }
+
+      if (dismissed) {
+        void content.offsetHeight;
+        requestAnimationFrame(() => {
+          content.style.transform = '';
+          overlay.style.opacity = '';
+        });
+      } else {
+        snapBack(overlay, content);
+      }
+    };
+
+    document.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        beginDrag('touch', getTargetElement(e.target), touch.clientX, touch.clientY);
+      },
+      { passive: true },
+    );
+
+    document.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!active || active.mode !== 'touch') return;
+        if (e.touches.length !== 1) {
+          endDrag('touch', true);
+          return;
+        }
+        const touch = e.touches[0];
+        moveDrag('touch', touch.clientX, touch.clientY, e);
+      },
+      { passive: false },
+    );
+
+    document.addEventListener('touchend', () => endDrag('touch', false), { passive: true });
+    document.addEventListener('touchcancel', () => endDrag('touch', true), { passive: true });
+
+    document.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      beginDrag('mouse', getTargetElement(e.target), e.clientX, e.clientY);
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!active || active.mode !== 'mouse') return;
+      moveDrag('mouse', e.clientX, e.clientY, e);
+    });
+
+    document.addEventListener('mouseup', () => endDrag('mouse', false));
   }
 
   private setupEventHandlers(): void {
@@ -1900,7 +2195,7 @@ class App {
       const visibilityBtn = $('#btn-toggle-visibility') as HTMLElement;
       if (visibilityBtn) {
         const hideContent = settings.hide_clipboard_content;
-        visibilityBtn.className = `flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}`;
+        visibilityBtn.className = `flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}`;
         // Safe: icon() returns controlled SVG from Lucide library, not user input
         visibilityBtn.innerHTML = `${icon(hideContent ? 'eye' : 'eyeOff', 12)}<span>${hideContent ? t('dashboard.hidden') : t('dashboard.visible')}</span>`;
         visibilityBtn.title = hideContent ? t('dashboard.showContent') : t('dashboard.hideContent');
@@ -1943,18 +2238,11 @@ class App {
   }
 
   /**
-   * Post-render setup: disable stagger animations after they complete
-   * to prevent replay on subsequent updates.
+   * Post-render setup for dynamic DOM state.
    */
   private postRender(): void {
     if (document.getElementById('screenshots-folder-select')) {
       void this.refreshMediaFolders();
-    }
-
-    const container = $('#clipboard-history-list');
-    if (container && !container.classList.contains('no-stagger')) {
-      // Let initial animations play, then disable for future updates
-      setTimeout(() => container.classList.add('no-stagger'), 400);
     }
 
     // Initialize autostart toggle state (desktop only)
@@ -2104,7 +2392,7 @@ class App {
             <p class="text-xs text-white/50 truncate" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</p>
           </div>
         </div>
-        <div class="space-y-2 max-h-60 overflow-y-auto mb-3">
+        <div class="space-y-2 max-h-60 overflow-y-auto overscroll-y-contain mb-3">
           ${peers
             .map(
               (peer) => `
@@ -2148,13 +2436,16 @@ class App {
       if (closed) return;
       closed = true;
       document.removeEventListener('keydown', onKeyDown);
-      modal.remove();
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
       if (this.fileRecipientPickerCleanup === close) {
         this.fileRecipientPickerCleanup = null;
       }
     };
 
     const submit = () => {
+      if (closed) return;
       const selectedPeerIds = getSelectedPeerIds();
       if (selectedPeerIds.length === 0) return;
       close();
@@ -2187,6 +2478,9 @@ class App {
     });
 
     document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
     sendBtn?.focus();
   }
 
@@ -2235,7 +2529,9 @@ class App {
       if (closed) return;
       closed = true;
       document.removeEventListener('keydown', onKeyDown);
-      modal.remove();
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
       if (this.unpairConfirmCleanup === close) {
         this.unpairConfirmCleanup = null;
       }
@@ -2256,7 +2552,7 @@ class App {
     });
 
     confirmBtn?.addEventListener('click', async () => {
-      if (submitting) return;
+      if (submitting || closed) return;
       submitting = true;
       if (cancelBtn) cancelBtn.disabled = true;
       if (confirmBtn) confirmBtn.disabled = true;
@@ -2278,6 +2574,9 @@ class App {
     });
 
     document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
     cancelBtn?.focus();
   }
 
@@ -2292,12 +2591,12 @@ class App {
     try {
       await getCurrentWebview().onDragDropEvent(async (event) => {
         const payload = event.payload;
-        if (payload.type === 'enter' || payload.type === 'over') {
+        const isEnterOrOver = payload.type === 'enter' || payload.type === 'over';
+        if (isEnterOrOver) {
           overlay.textContent = t('drop.overlay');
-          overlay.style.display = 'flex';
-          return;
         }
-        overlay.style.display = 'none';
+        overlay.classList.toggle('is-visible', isEnterOrOver);
+        if (isEnterOrOver) return;
         if (payload.type !== 'drop' || payload.paths.length === 0) return;
         if (store.get('vaultStatus') !== 'Unlocked') {
           store.addToast(t('drop.unlockToSend'), 'error');
@@ -2408,12 +2707,35 @@ class App {
       this.releaseNotesModalCleanup?.();
     }
 
+    // Preserve .modal-open state across full re-renders so open modals don't re-animate
+    const pairingWasOpen =
+      state.showPairingModal && !!document.querySelector('#pairing-modal .modal-overlay.modal-open:not(.modal-closing)');
+    const clearHistoryWasOpen =
+      state.showClearHistoryConfirm &&
+      !!document.querySelector('#clear-history-modal .modal-overlay.modal-open:not(.modal-closing)');
+    const resetWasOpen =
+      state.showResetConfirmation &&
+      !!document.querySelector('#reset-confirmation-modal.modal-open:not(.modal-closing)');
+
+    if (this.pairingModalCloseTimer !== null) {
+      window.clearTimeout(this.pairingModalCloseTimer);
+      this.pairingModalCloseTimer = null;
+    }
+    if (this.clearHistoryModalCloseTimer !== null) {
+      window.clearTimeout(this.clearHistoryModalCloseTimer);
+      this.clearHistoryModalCloseTimer = null;
+    }
+    if (this.resetModalCloseTimer !== null) {
+      window.clearTimeout(this.resetModalCloseTimer);
+      this.resetModalCloseTimer = null;
+    }
+
     // Schedule post-render setup after DOM updates
     queueMicrotask(() => this.postRender());
 
     if (state.isLoading) {
       this.root.innerHTML = `
-        <div class="app-shell flex items-center justify-center h-screen">
+        <div class="app-shell flex items-center justify-center">
           <!-- Ambient orbs -->
           <div class="orb orb-teal animate-float" style="width: 300px; height: 300px; top: -10%; left: -5%;"></div>
           <div class="orb orb-orange animate-float-delayed" style="width: 250px; height: 250px; bottom: 0; right: -10%;"></div>
@@ -2447,18 +2769,28 @@ class App {
       }
 
       // Normal lock screen for PIN, mobile SecureStorage, or desktop SecureStorageWithPin
-      this.root.innerHTML = this.renderLockScreen();
+      this.root.innerHTML = this.renderLockScreen(resetWasOpen);
+      if (state.showResetConfirmation && !resetWasOpen) {
+        const resetModal = document.getElementById('reset-confirmation-modal');
+        if (resetModal) {
+          requestAnimationFrame(() => {
+            if (resetModal.isConnected && store.get('showResetConfirmation')) {
+              resetModal.classList.add('modal-open');
+            }
+          });
+        }
+      }
       return;
     }
 
     this.root.innerHTML = `
-      <div class="app-shell flex flex-col h-screen relative">
+      <div class="app-shell flex flex-col relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
 
         <!-- Header -->
-        <header class="app-header relative z-10 px-4 py-1 pt-safe-top">
+        <header class="app-header relative z-10 px-4 py-1">
           <div class="flex items-center justify-between">
             <button class="flex items-center gap-3 hover:opacity-80 transition-opacity" data-nav="dashboard">
               <img src="${logoDark}" alt="${t('app.logoAlt')}" class="w-12 h-12" />
@@ -2502,15 +2834,36 @@ class App {
 
         <!-- Pairing Modal -->
         <div id="pairing-modal" class="${state.showPairingModal ? '' : 'hidden'}">
-          ${this.renderPairingModalContent()}
+          ${state.showPairingModal ? this.renderPairingModalContent(pairingWasOpen) : ''}
         </div>
 
         <!-- Clear History Confirmation Modal -->
         <div id="clear-history-modal" class="${state.showClearHistoryConfirm ? '' : 'hidden'}">
-          ${this.renderClearHistoryConfirmModal()}
+          ${state.showClearHistoryConfirm ? this.renderClearHistoryConfirmModal(clearHistoryWasOpen) : ''}
         </div>
       </div>
     `;
+
+    if (state.showPairingModal && !pairingWasOpen) {
+      const pairingOverlay = document.querySelector('#pairing-modal .modal-overlay');
+      if (pairingOverlay) {
+        requestAnimationFrame(() => {
+          if (pairingOverlay.isConnected && store.get('showPairingModal')) {
+            pairingOverlay.classList.add('modal-open');
+          }
+        });
+      }
+    }
+    if (state.showClearHistoryConfirm && !clearHistoryWasOpen) {
+      const clearOverlay = document.querySelector('#clear-history-modal .modal-overlay');
+      if (clearOverlay) {
+        requestAnimationFrame(() => {
+          if (clearOverlay.isConnected && store.get('showClearHistoryConfirm')) {
+            clearOverlay.classList.add('modal-open');
+          }
+        });
+      }
+    }
   }
 
   private renderNavItem(view: View, iconName: IconName, label: string): string {
@@ -2585,7 +2938,7 @@ class App {
                 </div>
                 <div class="flex-1 min-w-0">
                   <p class="text-sm font-medium text-white truncate">${t('dashboard.devices')}</p>
-                  <p id="paired-count" class="text-xs text-white/40 truncate">${t('dashboard.pairedCount', { count: pairedCount, unit: formatPairedUnit(pairedCount) })}</p>
+                  <p id="paired-count" class="text-xs text-white/40 truncate tabular-nums">${t('dashboard.pairedCount', { count: pairedCount, unit: formatPairedUnit(pairedCount) })}</p>
                 </div>
                 <div class="text-white/30 shrink-0">
                   ${icon('chevronRight', 16)}
@@ -2640,19 +2993,19 @@ class App {
           </div>
 
           <!-- Active File Transfers -->
-          <div id="active-transfers-container" class="${state.transfers.length > 0 ? '' : 'hidden'} mb-3 space-y-2 max-h-52 overflow-y-auto">
+          <div id="active-transfers-container" class="${state.transfers.length > 0 ? '' : 'hidden'} mb-3 space-y-2 max-h-52 overflow-y-auto overscroll-y-contain">
             ${this.renderActiveTransfersContent(state.transfers)}
           </div>
 
           <!-- Clipboard History Header -->
           <div class="flex items-center justify-between mb-3">
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('dashboard.clipboardHistory')} <span id="clipboard-count" class="text-white/30 font-normal">(${historyCount})</span></h2>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('dashboard.clipboardHistory')} <span id="clipboard-count" class="text-white/30 font-normal tabular-nums">(${historyCount})</span></h2>
             <div class="flex items-center gap-1.5 flex-shrink-0">
-              <button id="btn-toggle-visibility" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}" title="${hideContent ? t('dashboard.showContent') : t('dashboard.hideContent')}">
+              <button id="btn-toggle-visibility" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors ${hideContent ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30' : 'bg-white/5 text-white/50 border border-white/10 hover:bg-white/10 hover:text-white/70'}" title="${hideContent ? t('dashboard.showContent') : t('dashboard.hideContent')}">
                 ${icon(hideContent ? 'eye' : 'eyeOff', 12)}
                 <span>${hideContent ? t('dashboard.hidden') : t('dashboard.visible')}</span>
               </button>
-              <button id="btn-clear-history" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-red-500/10 text-red-400/80 border border-red-500/20 hover:bg-red-500/20 hover:text-red-400 transition-all">
+              <button id="btn-clear-history" class="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-red-500/10 text-red-400/80 border border-red-500/20 hover:bg-red-500/20 hover:text-red-400 transition-colors">
                 ${icon('trash', 12)}
                 <span>${t('common.clear')}</span>
               </button>
@@ -2661,7 +3014,7 @@ class App {
         </div>
 
         <!-- Scrollable Clipboard History (Full List) -->
-        <div class="flex-1 min-h-0 overflow-y-auto px-4 pb-4 pt-1">
+        <div class="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 pb-4 pt-1">
           <div id="clipboard-history-list" class="space-y-2">
             ${allItems.length > 0 ? allItems.map((item) => this.renderClipboardItem(item, hideContent)).join('') : this.renderClipboardEmptyState()}
           </div>
@@ -2681,7 +3034,7 @@ class App {
     const discoveredPeers = state.discoveredPeers.filter((d) => !pairedPeers.some((p) => p.peer_id === d.peer_id));
 
     return `
-      <div class="p-4 h-full overflow-y-auto">
+      <div class="p-4 h-full overflow-y-auto overscroll-y-contain">
         <!-- Paired Devices -->
         <div class="mb-6">
           <div class="flex items-center gap-2 mb-3">
@@ -2693,9 +3046,9 @@ class App {
               pairedPeers.length > 0
                 ? `<span class="peer-status-pill ${onlineCount > 0 ? 'peer-status-pill-online' : 'peer-status-pill-offline'} ml-auto">
                     <span class="peer-status-dot ${onlineCount > 0 ? 'peer-status-dot-online' : 'peer-status-dot-offline'}"></span>
-                    <span>${t('peers.onlineCount', { online: onlineCount, total: pairedPeers.length })}</span>
+                    <span class="tabular-nums">${t('peers.onlineCount', { online: onlineCount, total: pairedPeers.length })}</span>
                   </span>`
-                : `<span class="text-xs text-white/30 ml-auto">0</span>`
+                : `<span class="text-xs text-white/30 ml-auto tabular-nums">0</span>`
             }
           </div>
           <div id="paired-peers" class="space-y-2">
@@ -2710,8 +3063,8 @@ class App {
               ${icon('wifi', 12)}
             </div>
             <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.discoveredDevices')}</h2>
-            <span class="text-xs text-white/30 ml-auto mr-2">${discoveredPeers.length}</span>
-            <button id="btn-refresh-peers" class="p-1.5 rounded-lg text-white/40 hover:text-teal-400 hover:bg-teal-500/10 transition-all" title="${t('common.refresh')}">
+            <span class="text-xs text-white/30 ml-auto mr-2 tabular-nums">${discoveredPeers.length}</span>
+            <button id="btn-refresh-peers" class="p-1.5 rounded-lg text-white/40 hover:text-teal-400 hover:bg-teal-500/10 transition-colors" title="${t('common.refresh')}">
               ${icon('refreshCw', 14)}
             </button>
           </div>
@@ -2730,7 +3083,7 @@ class App {
     const accessibilityStatus = store.get('accessibilityStatus');
 
     return `
-      <div class="p-4 h-full overflow-y-auto">
+      <div class="p-4 h-full overflow-y-auto overscroll-y-contain">
         <!-- Device Info -->
         <div class="mb-6">
           <div class="flex items-center gap-2 mb-3">
@@ -2749,6 +3102,10 @@ class App {
                   id="device-name-input"
                   type="text"
                   value="${escapeHtml(settings.device_name)}"
+                  enterkeyhint="done"
+                  autocorrect="off"
+                  spellcheck="false"
+                  maxlength="50"
                   class="input w-full font-semibold text-white font-display"
                   style="padding: 0.5rem 0.75rem;"
                 />
@@ -3005,6 +3362,7 @@ class App {
                     inputmode="numeric"
                     pattern="[0-9]*"
                     maxlength="8"
+                    enterkeyhint="next"
                     autocomplete="current-password"
                     class="input w-full text-center tracking-widest font-mono"
                     placeholder="${t('settings.screenLock.currentPin')}"
@@ -3017,6 +3375,7 @@ class App {
                     inputmode="numeric"
                     pattern="[0-9]*"
                     maxlength="8"
+                    enterkeyhint="next"
                     autocomplete="new-password"
                     class="input w-full text-center tracking-widest font-mono"
                     placeholder="${t('settings.screenLock.newPin')}"
@@ -3027,6 +3386,7 @@ class App {
                     inputmode="numeric"
                     pattern="[0-9]*"
                     maxlength="8"
+                    enterkeyhint="done"
                     autocomplete="new-password"
                     class="input w-full text-center tracking-widest font-mono"
                     placeholder="${t('settings.screenLock.confirmPin')}"
@@ -3231,7 +3591,7 @@ class App {
    * Renders the lock screen for returning users.
    * Shows PIN input or secure storage unlock button based on auth method.
    */
-  private renderLockScreen(): string {
+  private renderLockScreen(resetModalAlreadyOpen = false): string {
     const settings = store.get('settings');
     const showResetConfirmation = store.get('showResetConfirmation');
     const deviceName = settings.device_name || t('lock.yourDevice');
@@ -3275,10 +3635,11 @@ class App {
                 inputmode="numeric"
                 pattern="[0-9]*"
                 maxlength="8"
+                enterkeyhint="go"
                 placeholder="••••"
                 autocomplete="off"
                 class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-                style="font-size: 1.25rem; outline: none;"
+                style="font-size: 1.25rem;"
               />
             </div>
             <p id="lock-error" class="text-red-400 text-xs text-center mt-2 hidden"></p>
@@ -3292,7 +3653,7 @@ class App {
         `;
 
     return `
-      <div class="app-shell flex flex-col h-screen relative">
+      <div class="app-shell flex flex-col relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -3322,7 +3683,7 @@ class App {
         </div>
 
         <!-- Reset Confirmation Modal -->
-        ${showResetConfirmation ? this.renderResetConfirmation() : ''}
+        ${showResetConfirmation ? this.renderResetConfirmation(resetModalAlreadyOpen) : ''}
       </div>
     `;
   }
@@ -3333,7 +3694,7 @@ class App {
    */
   private renderMigrationRequired(): string {
     return `
-      <div class="app-shell flex flex-col h-screen relative">
+      <div class="app-shell flex flex-col relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-orange animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-teal animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -3412,7 +3773,7 @@ class App {
           ${Array.from({ length: totalSteps }, (_, i) => i + 1)
             .map(
               (n) => `
-            <div class="w-2 h-2 rounded-full transition-all ${n === stepNumber ? 'bg-teal-400 w-6' : n < stepNumber ? 'bg-teal-400/50' : 'bg-white/20'}"></div>
+            <div class="w-2 h-2 rounded-full transition-[width,background-color] duration-200 ${n === stepNumber ? 'bg-teal-400 w-6' : n < stepNumber ? 'bg-teal-400/50' : 'bg-white/20'}"></div>
           `,
             )
             .join('')}
@@ -3441,9 +3802,12 @@ class App {
             id="onboarding-device-name"
             value="${escapeHtml(savedDeviceName)}"
             maxlength="50"
+            enterkeyhint="next"
+            autocorrect="off"
+            spellcheck="false"
             placeholder="${t('onboarding.deviceNamePlaceholder')}"
             class="input w-full px-4 py-3 rounded-xl text-white"
-            style="font-size: 1rem; outline: none;"
+            style="font-size: 1rem;"
           />
           <p id="onboarding-step1-error" class="text-red-400 text-xs mt-2 hidden"></p>
         </div>
@@ -3466,7 +3830,7 @@ class App {
 
         <div class="space-y-3 mb-6">
           <!-- Recommended: Secure Storage -->
-          <button id="btn-auth-secure-storage" class="w-full p-4 rounded-xl text-left transition-all hover:scale-[1.02]" style="background: rgba(20, 184, 166, 0.1); border: 1px solid rgba(20, 184, 166, 0.3);">
+          <button id="btn-auth-secure-storage" class="w-full p-4 rounded-xl text-left transition-[transform,background-color,border-color] active:scale-[0.97]" style="background: rgba(20, 184, 166, 0.1); border: 1px solid rgba(20, 184, 166, 0.3);">
             <div class="flex items-start gap-3">
               <div class="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0" style="background: rgba(20, 184, 166, 0.2);">
                 ${icon('shield', 20, 'text-teal-400')}
@@ -3482,7 +3846,7 @@ class App {
           </button>
 
           <!-- Alternative: PIN -->
-          <button id="btn-auth-pin" class="w-full p-4 rounded-xl text-left transition-all hover:scale-[1.02] bg-white/5 border border-white/10">
+          <button id="btn-auth-pin" class="w-full p-4 rounded-xl text-left transition-[transform,background-color,border-color] active:scale-[0.97] bg-white/5 border border-white/10">
             <div class="flex items-start gap-3">
               <div class="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-white/10">
                 ${icon('key', 20, 'text-white/60')}
@@ -3521,10 +3885,11 @@ class App {
               inputmode="numeric"
               pattern="[0-9]*"
               maxlength="8"
+              enterkeyhint="next"
               placeholder="••••"
               autocomplete="new-password"
               class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-              style="font-size: 1.25rem; outline: none;"
+              style="font-size: 1.25rem;"
             />
           </div>
           <div>
@@ -3535,10 +3900,11 @@ class App {
               inputmode="numeric"
               pattern="[0-9]*"
               maxlength="8"
+              enterkeyhint="done"
               placeholder="••••"
               autocomplete="new-password"
               class="input w-full px-4 py-3 rounded-xl text-center text-xl tracking-[0.5em] font-mono"
-              style="font-size: 1.25rem; outline: none;"
+              style="font-size: 1.25rem;"
             />
           </div>
           <p id="onboarding-step3-error" class="text-red-400 text-xs text-center hidden"></p>
@@ -3558,7 +3924,7 @@ class App {
     }
 
     return `
-      <div class="app-shell flex flex-col h-screen relative">
+      <div class="app-shell flex flex-col relative">
         <!-- Ambient background orbs -->
         <div class="orb orb-teal animate-float" style="width: 400px; height: 400px; top: -15%; left: -10%;"></div>
         <div class="orb orb-orange animate-float-delayed" style="width: 300px; height: 300px; bottom: 10%; right: -15%;"></div>
@@ -3589,9 +3955,29 @@ class App {
    * Renders the reset confirmation modal.
    * Requires user to type "RESET" to confirm destructive action.
    */
-  private renderResetConfirmation(): string {
+  private closeResetConfirmation(): void {
+    const modal = document.getElementById('reset-confirmation-modal');
+    if (!modal) {
+      store.set('showResetConfirmation', false);
+      return;
+    }
+    if (modal.classList.contains('modal-closing')) return;
+    modal.classList.add('modal-closing');
+    modal.classList.remove('modal-open');
+    if (this.resetModalCloseTimer !== null) {
+      window.clearTimeout(this.resetModalCloseTimer);
+    }
+    this.resetModalCloseTimer = window.setTimeout(() => {
+      this.resetModalCloseTimer = null;
+      if (store.get('showResetConfirmation')) {
+        store.set('showResetConfirmation', false);
+      }
+    }, 180);
+  }
+
+  private renderResetConfirmation(alreadyOpen = false): string {
     return `
-      <div class="fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4">
+      <div id="reset-confirmation-modal" class="fixed inset-0 modal-overlay${alreadyOpen ? ' modal-open' : ''} flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-labelledby="reset-confirmation-title">
         <div class="modal-content p-6 max-w-sm w-full">
           <div class="text-center">
             <!-- Warning Icon -->
@@ -3599,7 +3985,7 @@ class App {
               ${icon('alertTriangle', 28, 'text-red-400')}
             </div>
 
-            <h2 class="text-xl font-semibold text-white mb-2 font-display">${t('reset.title')}</h2>
+            <h2 id="reset-confirmation-title" class="text-xl font-semibold text-white mb-2 font-display">${t('reset.title')}</h2>
             <p class="text-white/50 text-sm mb-4">${t('reset.description')}</p>
 
             <!-- Warning List -->
@@ -3629,8 +4015,11 @@ class App {
                 placeholder="${t('reset.placeholder')}"
                 autocomplete="off"
                 autocapitalize="characters"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="done"
                 class="input w-full px-4 py-3 rounded-xl text-center text-white font-mono uppercase"
-                style="font-size: 1rem; outline: none;"
+                style="font-size: 1rem;"
               />
               <p id="reset-error" class="text-red-400 text-xs text-center mt-2 hidden"></p>
             </div>
@@ -3655,10 +4044,10 @@ class App {
   /**
    * Renders the clear history confirmation modal.
    */
-  private renderClearHistoryConfirmModal(): string {
+  private renderClearHistoryConfirmModal(alreadyOpen = false): string {
     const count = store.get('clipboardHistory').length;
     return `
-      <div class="fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4">
+      <div class="fixed inset-0 modal-overlay${alreadyOpen ? ' modal-open' : ''} flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-labelledby="clear-history-modal-title">
         <div class="modal-content p-5 max-w-xs w-full">
           <div class="text-center">
             <!-- Warning Icon -->
@@ -3666,7 +4055,7 @@ class App {
               ${icon('trash', 22, 'text-red-400')}
             </div>
 
-            <h2 class="text-lg font-semibold text-white mb-1 font-display">${t('clearHistory.title')}</h2>
+            <h2 id="clear-history-modal-title" class="text-lg font-semibold text-white mb-1 font-display">${t('clearHistory.title')}</h2>
             <p class="text-white/50 text-sm mb-5">
               ${t('clearHistory.body', { count, unit: formatItemUnit(count) })}
             </p>
@@ -3676,7 +4065,7 @@ class App {
               <button id="btn-cancel-clear-history" class="btn-secondary flex-1 py-2.5">
                 ${t('common.cancel')}
               </button>
-              <button id="btn-confirm-clear-history" class="flex-1 py-2.5 rounded-full font-medium text-sm bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 transition-all">
+              <button id="btn-confirm-clear-history" class="flex-1 py-2.5 rounded-full font-medium text-sm bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 transition-colors">
                 ${t('clearHistory.confirm')}
               </button>
             </div>
@@ -3711,28 +4100,9 @@ class App {
     return `${value.toFixed(decimals)} ${units[unitIdx]}`;
   }
 
-  private renderActiveTransfers(): void {
-    if (store.get('currentView') !== 'dashboard') return;
-    const container = document.getElementById('active-transfers-container');
-    if (!container) return;
-    const transfers = store.get('transfers');
-    container.innerHTML = this.renderActiveTransfersContent(transfers);
-    container.classList.toggle('hidden', transfers.length === 0);
-  }
-
-  private renderActiveTransfersContent(transfers: TransferProgress[]): string {
-    return transfers.map((tr) => this.renderTransferItem(tr)).join('');
-  }
-
-  private renderTransferItem(tr: TransferProgress): string {
-    const isSend = tr.direction === 'send';
-    const safeName = escapeHtml(tr.name);
-    const safeDevice = escapeHtml(tr.device);
-    const directionText = isSend
-      ? t('transfer.sendingTo', { device: safeDevice })
-      : t('transfer.receivingFrom', { device: safeDevice });
+  private getTransferDisplayMeta(tr: TransferProgress) {
     const pct = tr.total > 0 ? Math.min(100, Math.max(0, Math.round((tr.bytes / tr.total) * 100))) : 0;
-    const fillWidth = tr.status === 'done' ? 100 : pct;
+    const fillScale = (tr.status === 'done' ? 100 : pct) / 100;
     const fillStateClass =
       tr.status === 'waiting'
         ? 'is-waiting'
@@ -3758,9 +4128,72 @@ class App {
             ? 'text-orange-400'
             : 'text-white/60';
     const canCancel = tr.status === 'active' || tr.status === 'waiting';
+    return { fillScale, fillStateClass, statusText, statusTextColor, canCancel };
+  }
+
+  private renderActiveTransfers(): void {
+    if (store.get('currentView') !== 'dashboard') return;
+    const container = document.getElementById('active-transfers-container');
+    if (!container) return;
+    const transfers = store.get('transfers');
+    container.classList.toggle('hidden', transfers.length === 0);
+
+    const existingCards = Array.from(container.querySelectorAll<HTMLElement>('[data-transfer-id]'));
+    const sameList =
+      existingCards.length === transfers.length &&
+      transfers.every(
+        (tr, idx) =>
+          existingCards[idx].getAttribute('data-transfer-id') === tr.id &&
+          existingCards[idx].getAttribute('data-transfer-device') === tr.device,
+      );
+
+    if (!sameList) {
+      container.innerHTML = this.renderActiveTransfersContent(transfers);
+      return;
+    }
+
+    let needsFullRender = false;
+    transfers.forEach((tr, idx) => {
+      const card = existingCards[idx];
+      const { fillScale, fillStateClass, statusText, statusTextColor, canCancel } = this.getTransferDisplayMeta(tr);
+      const fillEl = card.querySelector<HTMLElement>('.transfer-progress-fill');
+      const statusEl = card.querySelector<HTMLElement>('[data-transfer-status]');
+      const cancelBtn = card.querySelector<HTMLElement>('[data-cancel-transfer]');
+
+      if (!fillEl || !statusEl || (canCancel && !cancelBtn)) {
+        needsFullRender = true;
+        return;
+      }
+
+      fillEl.className = fillStateClass ? `transfer-progress-fill ${fillStateClass}` : 'transfer-progress-fill';
+      fillEl.style.transform = `scaleX(${fillScale})`;
+      statusEl.className = `font-mono tabular-nums shrink-0 ${statusTextColor}`;
+      statusEl.textContent = statusText;
+      if (!canCancel && cancelBtn) {
+        cancelBtn.remove();
+      }
+    });
+
+    if (needsFullRender) {
+      container.innerHTML = this.renderActiveTransfersContent(transfers);
+    }
+  }
+
+  private renderActiveTransfersContent(transfers: TransferProgress[]): string {
+    return transfers.map((tr) => this.renderTransferItem(tr)).join('');
+  }
+
+  private renderTransferItem(tr: TransferProgress): string {
+    const isSend = tr.direction === 'send';
+    const safeName = escapeHtml(tr.name);
+    const safeDevice = escapeHtml(tr.device);
+    const directionText = isSend
+      ? t('transfer.sendingTo', { device: safeDevice })
+      : t('transfer.receivingFrom', { device: safeDevice });
+    const { fillScale, fillStateClass, statusText, statusTextColor, canCancel } = this.getTransferDisplayMeta(tr);
 
     return `
-      <div class="card p-3" data-transfer-id="${escapeHtml(tr.id)}">
+      <div class="card p-3" data-transfer-id="${escapeHtml(tr.id)}" data-transfer-device="${safeDevice}">
         <div class="flex items-center gap-2.5 mb-2">
           <div class="${isSend ? 'icon-container-teal' : 'icon-container-orange'} shrink-0" style="width: 2rem; height: 2rem; border-radius: 0.625rem;">
             ${icon(isSend ? 'upload' : 'download', 15)}
@@ -3769,7 +4202,7 @@ class App {
             <p class="text-sm font-medium text-white truncate">${safeName}</p>
             <div class="flex items-center justify-between gap-2 text-xs text-white/50 mt-0.5">
               <span class="truncate">${directionText}</span>
-              <span class="font-mono shrink-0 ${statusTextColor}">${escapeHtml(statusText)}</span>
+              <span data-transfer-status class="font-mono tabular-nums shrink-0 ${statusTextColor}">${escapeHtml(statusText)}</span>
             </div>
           </div>
           ${
@@ -3777,7 +4210,7 @@ class App {
               ? `<button
             type="button"
             data-cancel-transfer="${escapeHtml(tr.id)}"
-            class="p-1.5 rounded-lg text-white/40 hover:text-red-400 hover:bg-red-500/10 transition-all shrink-0"
+            class="p-1.5 rounded-lg text-white/40 hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
             title="${t('transfer.cancel')}"
             aria-label="${t('transfer.cancel')}"
           >
@@ -3787,7 +4220,7 @@ class App {
           }
         </div>
         <div class="transfer-progress-track">
-          <div class="transfer-progress-fill ${fillStateClass}" style="width: ${fillWidth}%"></div>
+          <div class="transfer-progress-fill${fillStateClass ? ` ${fillStateClass}` : ''}" style="transform: scaleX(${fillScale})"></div>
         </div>
       </div>
     `;
@@ -3797,6 +4230,7 @@ class App {
     this.lightboxCleanup?.();
     document.getElementById('image-preview-lightbox')?.remove();
 
+    const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overlay = document.createElement('div');
     overlay.id = 'image-preview-lightbox';
     overlay.className = 'lightbox-overlay';
@@ -3863,9 +4297,14 @@ class App {
         copyResetTimer = null;
       }
       document.removeEventListener('keydown', onKeyDown);
-      overlay.remove();
+      overlay.classList.add('lightbox-closing');
+      overlay.classList.remove('lightbox-open');
+      window.setTimeout(() => overlay.remove(), 160);
       if (this.lightboxCleanup === close) {
         this.lightboxCleanup = null;
+      }
+      if (triggerEl && triggerEl.isConnected) {
+        triggerEl.focus();
       }
     };
 
@@ -3913,6 +4352,10 @@ class App {
     });
 
     document.body.appendChild(overlay);
+    requestAnimationFrame(() => {
+      if (!closed) overlay.classList.add('lightbox-open');
+    });
+    overlay.querySelector<HTMLButtonElement>('[data-lightbox-close]')?.focus();
 
     try {
       const res = await commands.getHistoryImage(item.id);
@@ -3972,12 +4415,12 @@ class App {
                 ${isLocal ? icon('monitor', 10) : icon('download', 10)}
                 ${isLocal ? t('clipboard.local') : escapeHtml(item.origin_device_name)}
               </span>
-              <span class="text-xs text-white/30 font-mono">${formatTime(item.timestamp)}</span>
+              <span class="text-xs text-white/30 font-mono tabular-nums">${formatTime(item.timestamp)}</span>
             </div>
           </div>
           <button
             data-copy="${item.id}"
-            class="copy-btn p-2 rounded-lg text-white/30 hover:text-teal-400 hover:bg-teal-500/10 transition-all flex-shrink-0"
+            class="copy-btn p-2 rounded-lg text-white/30 hover:text-teal-400 hover:bg-teal-500/10 transition-colors flex-shrink-0"
             title="${t('clipboard.copyTooltip')}"
           >
             ${icon('copy', 16)}
@@ -4008,7 +4451,7 @@ class App {
         <button
           type="button"
           data-unpair="${escapeHtml(peer.peer_id)}"
-          class="p-2 rounded-lg shrink-0 text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-all"
+          class="p-2 rounded-lg shrink-0 text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-colors"
           title="${t('peers.unpairTooltip')}"
           aria-label="${t('peers.unpairTooltip')}"
         >
@@ -4028,7 +4471,7 @@ class App {
           </div>
           <div>
             <p class="text-sm font-medium text-white">${safeName}</p>
-            <p class="text-xs text-white/40">${t('peers.discoveredTime', { time: formatTime(peer.discovered_at) })}</p>
+            <p class="text-xs text-white/40 tabular-nums">${t('peers.discoveredTime', { time: formatTime(peer.discovered_at) })}</p>
           </div>
         </div>
         <button
@@ -4244,34 +4687,66 @@ class App {
 
   private renderToastsContent(): string {
     const toasts = store.get('toasts');
-    return toasts.map((toast) => this.renderToast(toast)).join('');
+    return toasts.map((toast) => this.renderToast(toast, true)).join('');
   }
 
   private renderToasts(): void {
     const container = $('#toast-container');
-    if (container) {
-      container.innerHTML = this.renderToastsContent();
+    if (!container) return;
+
+    const toasts = store.get('toasts');
+    const activeIds = new Set(toasts.map((toast) => toast.id));
+    const existingIds = new Set<string>();
+
+    container.querySelectorAll<HTMLElement>('[data-toast-id]').forEach((el) => {
+      const id = el.getAttribute('data-toast-id');
+      if (!id) return;
+      if (!activeIds.has(id)) {
+        if (!el.classList.contains('toast-leaving')) {
+          el.classList.add('toast-leaving');
+          el.classList.remove('toast-visible');
+          window.setTimeout(() => el.remove(), 160);
+        }
+        return;
+      }
+      if (!el.classList.contains('toast-leaving')) {
+        existingIds.add(id);
+      }
+    });
+
+    for (const toast of toasts) {
+      if (existingIds.has(toast.id)) continue;
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = this.renderToast(toast, false);
+      const toastEl = wrapper.firstElementChild as HTMLElement | null;
+      if (!toastEl) continue;
+      container.appendChild(toastEl);
+      requestAnimationFrame(() => {
+        if (toastEl.isConnected && !toastEl.classList.contains('toast-leaving')) {
+          toastEl.classList.add('toast-visible');
+        }
+      });
     }
   }
 
-  private renderToast(toast: Toast): string {
+  private renderToast(toast: Toast, visible = false): string {
     const toastClass =
       toast.type === 'success' ? 'toast-success' : toast.type === 'error' ? 'toast-error' : 'toast-info';
 
     return `
-      <div class="toast ${toastClass}">
+      <div class="toast ${toastClass}${visible ? ' toast-visible' : ''}" data-toast-id="${escapeHtml(toast.id)}">
         <div class="flex items-center gap-2">
           ${toast.type === 'success' ? icon('check', 16) : toast.type === 'error' ? icon('x', 16) : icon('clipboard', 16)}
           <span class="text-sm font-medium">${toast.message}</span>
         </div>
-        <button data-dismiss-toast="${toast.id}" class="p-1 hover:opacity-60 transition-opacity">
+        <button type="button" data-dismiss-toast="${escapeHtml(toast.id)}" class="p-1 hover:opacity-60 transition-opacity" aria-label="${escapeHtml(t('clipboard.closePreview'))}">
           ${icon('x', 14)}
         </button>
       </div>
     `;
   }
 
-  private renderPairingModalContent(): string {
+  private renderPairingModalContent(alreadyOpen = false): string {
     const session = store.get('activePairingSession');
     const mode = store.get('pairingModalMode');
 
@@ -4288,13 +4763,13 @@ class App {
           <div class="icon-container-teal icon-container-lg mx-auto mb-4" style="width: 4rem; height: 4rem;">
             ${icon('link', 28)}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.requestTitle')}</h3>
+          <h3 id="pairing-modal-title" class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.requestTitle')}</h3>
           <p class="text-white/50 mb-6">${t('pairing.wantsToPair', { device: safePeerName || t('pairing.aDevice') })}</p>
           <div class="flex gap-3">
-            <button id="btn-reject-pairing" class="btn-secondary flex-1" style="touch-action: manipulation">
+            <button id="btn-reject-pairing" class="btn-secondary flex-1">
               ${t('common.reject')}
             </button>
-            <button id="btn-accept-pairing" class="btn-primary flex-1" style="touch-action: manipulation">
+            <button id="btn-accept-pairing" class="btn-primary flex-1">
               ${t('common.accept')}
             </button>
           </div>
@@ -4310,17 +4785,17 @@ class App {
       const buttonArea = isInitiator
         ? `
           <div class="flex gap-3">
-            <button id="btn-cancel-pairing" class="btn-secondary flex-1" style="touch-action: manipulation">
+            <button id="btn-cancel-pairing" class="btn-secondary flex-1">
               ${t('common.cancel')}
             </button>
-            <button id="btn-confirm-pin" class="btn-primary flex-1" style="touch-action: manipulation">
+            <button id="btn-confirm-pin" class="btn-primary flex-1">
               ${t('common.confirm')}
             </button>
           </div>
         `
         : `
           <p class="text-white/40 text-sm mb-4">${t('pairing.waitingConfirm')}</p>
-          <button id="btn-cancel-pairing" class="btn-secondary" style="touch-action: manipulation">
+          <button id="btn-cancel-pairing" class="btn-secondary">
             ${t('common.cancel')}
           </button>
         `;
@@ -4330,7 +4805,7 @@ class App {
           <div class="icon-container-green icon-container-lg mx-auto mb-4" style="width: 4rem; height: 4rem;">
             ${icon('check', 28)}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.confirmPinTitle')}</h3>
+          <h3 id="pairing-modal-title" class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.confirmPinTitle')}</h3>
           <p class="text-white/50 mb-6">${t('pairing.verifyPinHint')}</p>
           <div class="pin-display mx-auto mb-6">
             ${pinDigits}
@@ -4344,10 +4819,10 @@ class App {
           <div class="mx-auto mb-4">
             ${icon('loader', 48, 'text-teal-400 animate-spin')}
           </div>
-          <h3 class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.inProgressTitle')}</h3>
+          <h3 id="pairing-modal-title" class="text-lg font-semibold text-white mb-2 tracking-tight font-display">${t('pairing.inProgressTitle')}</h3>
           <p class="text-white/50 mb-4">${t('pairing.waitingForDevice', { device: safePeerName || t('pairing.deviceFallback') })}</p>
           <p class="text-xs text-white/30 mb-6">${t('pairing.keepOpenModalHint')}</p>
-          <button id="btn-cancel-pairing" class="btn-secondary" style="touch-action: manipulation">
+          <button id="btn-cancel-pairing" class="btn-secondary">
             ${t('common.cancel')}
           </button>
         </div>
@@ -4355,7 +4830,7 @@ class App {
     }
 
     return `
-      <div class="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+      <div class="fixed inset-0 modal-overlay${alreadyOpen ? ' modal-open' : ''} flex items-center justify-center z-50" role="dialog" aria-modal="true" aria-labelledby="pairing-modal-title">
         <div class="modal-content p-6 m-4 max-w-sm w-full">
           ${content}
         </div>
@@ -4370,20 +4845,100 @@ class App {
     queueMicrotask(() => {
       this.modalRenderPending = false;
       const modal = $('#pairing-modal');
-      if (modal) {
-        const show = store.get('showPairingModal');
-        modal.className = show ? '' : 'hidden';
-        modal.innerHTML = this.renderPairingModalContent();
+      if (!modal) return;
+
+      const show = store.get('showPairingModal');
+      if (show) {
+        if (this.pairingModalCloseTimer !== null) {
+          window.clearTimeout(this.pairingModalCloseTimer);
+          this.pairingModalCloseTimer = null;
+        }
+        const wasOpen =
+          !modal.classList.contains('hidden') &&
+          !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
+        modal.className = '';
+        modal.innerHTML = this.renderPairingModalContent(wasOpen);
+        if (!wasOpen) {
+          const overlay = modal.querySelector('.modal-overlay');
+          if (overlay) {
+            requestAnimationFrame(() => {
+              if (overlay.isConnected && store.get('showPairingModal')) {
+                overlay.classList.add('modal-open');
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      const overlay = modal.querySelector('.modal-overlay');
+      if (overlay && !modal.classList.contains('hidden')) {
+        if (overlay.classList.contains('modal-closing') && this.pairingModalCloseTimer !== null) return;
+        overlay.classList.add('modal-closing');
+        overlay.classList.remove('modal-open');
+        if (this.pairingModalCloseTimer !== null) {
+          window.clearTimeout(this.pairingModalCloseTimer);
+        }
+        this.pairingModalCloseTimer = window.setTimeout(() => {
+          this.pairingModalCloseTimer = null;
+          if (!store.get('showPairingModal')) {
+            modal.className = 'hidden';
+            modal.innerHTML = '';
+          }
+        }, 180);
+      } else {
+        modal.className = 'hidden';
+        modal.innerHTML = '';
       }
     });
   }
 
   private updateClearHistoryModal(): void {
     const modal = $('#clear-history-modal');
-    if (modal) {
-      const show = store.get('showClearHistoryConfirm');
-      modal.className = show ? '' : 'hidden';
-      modal.innerHTML = this.renderClearHistoryConfirmModal();
+    if (!modal) return;
+
+    const show = store.get('showClearHistoryConfirm');
+    if (show) {
+      if (this.clearHistoryModalCloseTimer !== null) {
+        window.clearTimeout(this.clearHistoryModalCloseTimer);
+        this.clearHistoryModalCloseTimer = null;
+      }
+      const wasOpen =
+        !modal.classList.contains('hidden') &&
+        !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
+      modal.className = '';
+      modal.innerHTML = this.renderClearHistoryConfirmModal(wasOpen);
+      if (!wasOpen) {
+        const overlay = modal.querySelector('.modal-overlay');
+        if (overlay) {
+          requestAnimationFrame(() => {
+            if (overlay.isConnected && store.get('showClearHistoryConfirm')) {
+              overlay.classList.add('modal-open');
+            }
+          });
+        }
+      }
+      return;
+    }
+
+    const overlay = modal.querySelector('.modal-overlay');
+    if (overlay && !modal.classList.contains('hidden')) {
+      if (overlay.classList.contains('modal-closing')) return;
+      overlay.classList.add('modal-closing');
+      overlay.classList.remove('modal-open');
+      if (this.clearHistoryModalCloseTimer !== null) {
+        window.clearTimeout(this.clearHistoryModalCloseTimer);
+      }
+      this.clearHistoryModalCloseTimer = window.setTimeout(() => {
+        this.clearHistoryModalCloseTimer = null;
+        if (!store.get('showClearHistoryConfirm')) {
+          modal.className = 'hidden';
+          modal.innerHTML = '';
+        }
+      }, 180);
+    } else {
+      modal.className = 'hidden';
+      modal.innerHTML = '';
     }
   }
 
@@ -4419,21 +4974,131 @@ class App {
       // Update the full clipboard history list
       const container = $('#clipboard-history-list');
       if (container) {
-        // Check if this is an update (container already has no-stagger class)
-        const isUpdate = container.classList.contains('no-stagger');
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const prevItems = Array.from(container.querySelectorAll<HTMLElement>('.clipboard-item[data-id]'));
+        const prevFirstId = prevItems.length > 0 ? prevItems[0].getAttribute('data-id') : null;
+        const prevTops = new Map<string, number>();
+
+        if (!reduceMotion) {
+          for (const el of prevItems) {
+            const id = el.getAttribute('data-id');
+            if (id) {
+              prevTops.set(id, el.getBoundingClientRect().top);
+            }
+          }
+        }
+
+        const copiedBtn = container.querySelector<HTMLElement>('[data-copy].copied');
+        const copiedItemId = copiedBtn ? copiedBtn.getAttribute('data-copy') : null;
+        if (copiedBtn) {
+          const existingTimer = this.copyResetTimers.get(copiedBtn);
+          if (existingTimer !== undefined) {
+            window.clearTimeout(existingTimer);
+            this.copyResetTimers.delete(copiedBtn);
+          }
+        }
 
         container.innerHTML =
           history.length > 0
             ? history.map((item) => this.renderClipboardItem(item, hideContent)).join('')
             : this.renderClipboardEmptyState();
 
-        // If this is an update, immediately re-add no-stagger to prevent animations
-        // If this is initial render, add no-stagger after animations complete
-        if (isUpdate) {
-          container.classList.add('no-stagger');
-        } else {
-          // First render: let animations play, then disable for future updates
-          setTimeout(() => container.classList.add('no-stagger'), 400);
+        const pending = this.pendingCopyPromote;
+        let promoted: { oldId: string; contentHash: string; oldTop: number | null; at: number } | null = null;
+        if (pending && Date.now() - pending.at < 2000 && history.length > 0) {
+          const top = history[0];
+          if (top.id === pending.oldId || top.content_hash === pending.contentHash) {
+            promoted = pending;
+            this.pendingCopyPromote = null;
+          }
+        } else if (pending && Date.now() - pending.at >= 2000) {
+          this.pendingCopyPromote = null;
+        }
+
+        const nextItems = Array.from(container.querySelectorAll<HTMLElement>('.clipboard-item[data-id]'));
+        const newFirstId = nextItems.length > 0 ? nextItems[0].getAttribute('data-id') : null;
+        const scrollEl = container.parentElement;
+
+        if (promoted && nextItems.length > 0) {
+          const topCopyBtn = nextItems[0].querySelector<HTMLElement>('[data-copy]');
+          if (topCopyBtn) {
+            const existingTimer = this.copyResetTimers.get(topCopyBtn);
+            if (existingTimer !== undefined) {
+              window.clearTimeout(existingTimer);
+            }
+            topCopyBtn.innerHTML = icon('check', 16);
+            topCopyBtn.classList.add('copied');
+            const timer = window.setTimeout(() => {
+              this.copyResetTimers.delete(topCopyBtn);
+              topCopyBtn.innerHTML = icon('copy', 16);
+              topCopyBtn.classList.remove('copied');
+            }, 800);
+            this.copyResetTimers.set(topCopyBtn, timer);
+          }
+          if (scrollEl && scrollEl.scrollTop > 0) {
+            scrollEl.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+          }
+        } else if (copiedItemId) {
+          const nextCopiedBtn = Array.from(container.querySelectorAll<HTMLElement>('[data-copy]')).find(
+            (btn) => btn.getAttribute('data-copy') === copiedItemId,
+          );
+          if (nextCopiedBtn) {
+            const existingTimer = this.copyResetTimers.get(nextCopiedBtn);
+            if (existingTimer !== undefined) {
+              window.clearTimeout(existingTimer);
+            }
+            nextCopiedBtn.innerHTML = icon('check', 16);
+            nextCopiedBtn.classList.add('copied');
+            const timer = window.setTimeout(() => {
+              this.copyResetTimers.delete(nextCopiedBtn);
+              nextCopiedBtn.innerHTML = icon('copy', 16);
+              nextCopiedBtn.classList.remove('copied');
+            }, 800);
+            this.copyResetTimers.set(nextCopiedBtn, timer);
+          }
+        }
+
+        if (!reduceMotion && (prevTops.size > 0 || promoted?.oldTop !== null)) {
+          const moved: HTMLElement[] = [];
+
+          for (let idx = 0; idx < nextItems.length; idx++) {
+            const el = nextItems[idx];
+            const id = el.getAttribute('data-id');
+            if (!id) continue;
+            const isPromotedTop = idx === 0 && (Boolean(promoted) || (id === newFirstId && newFirstId !== prevFirstId));
+            const oldTop = prevTops.get(id) ?? (isPromotedTop ? (promoted?.oldTop ?? undefined) : undefined);
+            if (oldTop === undefined) continue;
+            const deltaY = oldTop - el.getBoundingClientRect().top;
+            if (isPromotedTop && deltaY > 1) {
+              const effectiveDeltaY = scrollEl
+                ? Math.min(deltaY, Math.max(240, scrollEl.clientHeight))
+                : Math.min(deltaY, 1600);
+              el.style.transition = 'none';
+              el.style.transform = `translateY(${effectiveDeltaY}px)`;
+              el.classList.add('is-promoting');
+              moved.push(el);
+            } else if (Math.abs(deltaY) > 1 && Math.abs(deltaY) < 1600) {
+              el.style.transition = 'none';
+              el.style.transform = `translateY(${deltaY}px)`;
+              moved.push(el);
+            }
+          }
+
+          if (moved.length > 0) {
+            void container.offsetHeight;
+            for (const el of moved) {
+              el.style.transition = 'transform 280ms var(--ease-out)';
+              el.style.transform = '';
+            }
+            window.setTimeout(() => {
+              for (const el of moved) {
+                if (el.isConnected) {
+                  el.style.transition = '';
+                  el.classList.remove('is-promoting');
+                }
+              }
+            }, 300);
+          }
         }
       }
     }
@@ -4758,7 +5423,7 @@ class App {
       if (totalBytes !== null && totalBytes > 0) {
         const percent = Math.min(100, Math.max(0, Math.round((downloadedBytes / totalBytes) * 100)));
         progressText = t('update.downloading', { percent });
-        fillStyle = `width: ${percent}%`;
+        fillStyle = `transform: scaleX(${percent / 100})`;
       } else {
         progressText = t('update.downloadingUnknown', { size: this.formatBytes(downloadedBytes) });
         fillClass = 'is-indeterminate';
@@ -4769,14 +5434,14 @@ class App {
         fillClass = 'is-indeterminate';
       } else {
         fillClass = 'is-done';
-        fillStyle = 'width: 100%';
+        fillStyle = 'transform: scaleX(1)';
       }
     }
 
     return `
       <div class="mt-2.5">
         <div class="flex items-center justify-between text-xs text-white/60 mb-1.5">
-          <span>${escapeHtml(progressText)}</span>
+          <span class="tabular-nums">${escapeHtml(progressText)}</span>
         </div>
         <div class="transfer-progress-track">
           <div class="transfer-progress-fill ${fillClass}" style="${fillStyle}"></div>
@@ -4999,7 +5664,7 @@ class App {
             <span class="release-cat-badge release-cat-badge--${sec.category}">
               <span class="release-cat-dot release-cat-dot--${sec.category}" aria-hidden="true"></span>
               <span>${escapeHtml(this.releaseCategoryLabel(sec.category))}</span>
-              <span class="release-cat-count">(${sec.items.length})</span>
+              <span class="release-cat-count tabular-nums">(${sec.items.length})</span>
             </span>
           </div>
           <div class="release-notes-items">
@@ -5058,7 +5723,9 @@ class App {
       if (closed) return;
       closed = true;
       document.removeEventListener('keydown', onKeyDown);
-      modal.remove();
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
       if (this.releaseNotesModalCleanup === close) {
         this.releaseNotesModalCleanup = null;
       }
@@ -5075,6 +5742,7 @@ class App {
     document.addEventListener('keydown', onKeyDown);
 
     modal.addEventListener('click', (e) => {
+      if (closed) return;
       if (e.target === modal) {
         close();
         return;
@@ -5096,6 +5764,9 @@ class App {
     });
 
     document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
     modal.querySelector<HTMLButtonElement>('#btn-release-notes-close')?.focus();
   }
 
@@ -5125,7 +5796,7 @@ class App {
     }
 
     const modal = document.getElementById('release-notes-modal');
-    if (modal) {
+    if (modal && !modal.classList.contains('modal-closing')) {
       const { status, availableVersion } = updateState;
       if (!availableVersion || status === 'upToDate' || status === 'idle') {
         this.releaseNotesModalCleanup?.();
@@ -5152,7 +5823,8 @@ function showFileOffer(offer: FileOfferPayload): void {
   const banner = document.createElement('div');
   banner.id = elementId;
   banner.className =
-    'fixed left-4 right-4 top-4 z-[100] rounded-xl border border-white/10 bg-neutral-900/95 p-4 shadow-2xl backdrop-blur';
+    'fixed left-4 right-4 z-[100] rounded-xl border border-white/10 bg-neutral-900/95 p-4 shadow-2xl backdrop-blur';
+  banner.style.top = 'calc(1rem + env(safe-area-inset-top, 0px))';
   const text = document.createElement('p');
   text.className = 'text-sm text-white/80 mb-3';
   text.textContent = t('fileOffer.prompt', { device: offer.from_device, name: offer.name, mb });
