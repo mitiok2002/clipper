@@ -2,6 +2,22 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.9.6] - 2026-12-22
+
+### Added
+
+- **Adaptive Bottom Sheets with Swipe-to-Dismiss:** All 6 dialog modals (Clear History, Reset App, Unpair Device, File Recipient Picker, Pairing PIN, and What's New) now slide up from the bottom on phones and narrow windows (`<= 540px`) with a grab handle, safe-area inset padding, `1:1` swipe-down-to-dismiss gesture (supporting velocity flicks and upward rubber-banding), and backdrop/Esc dismissal, while staying centered on wide desktop screens. Image Lightbox remains centered on all sizes with smooth enter/exit transitions and focus restoration.
+- **History Card-to-Top Animation with Auto-Scroll:** Re-copying an older clipboard entry now smoothly glides the promoted card to the top of History (above sibling cards sliding down) with its green checkmark preserved, and smoothly scrolls the list up to follow it (background sync items never move your scroll position).
+
+### Changed
+
+- **Mobile-Native Touch & Viewport Polish:** Eliminated sticky `:hover` states on touch devices (including light theme), removed tap-highlight flashes, added `100dvh` viewport sizing with Android 9 `100vh` fallback, `overscroll-behavior` containment, safe-area padding on headers/toasts/banners/modals, `16px` touch input font sizes with keyboard hints (`enterkeyhint`), dynamic `<meta name="theme-color">` syncing, and control-only text selection protection (keeping history text selectable).
+- **Smoother Motion, Island Reveal & Lower GPU Load:** Added unified motion tokens, smoother edge-anchored drop island reveals (`260ms`) and softened file-drop overlays, GPU-composited `scaleX`/`scaleY` progress bars patched in place without resetting the spinner, interruptible toast reconciliation, tactile `:active` press feedback across buttons and tabs, refined `prefers-reduced-motion` support, and removed idle background orb/badge animations in dark mode.
+
+### Fixed
+
+- **macOS Dock Hiding & Window Reopen:** Set `LSUIElement` in `Info.plist` so Clipper stays strictly in the Menu Bar without cluttering the Dock or `⌘+Tab`, and handled `RunEvent::Reopen` so relaunching from Spotlight or Applications reliably opens the main window.
+
 ## [0.9.5] - 2026-12-20
 
 ### Added
@@ -70,6 +86,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
 
+[0.9.6]: https://github.com/mitiok2002/clipper/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/mitiok2002/clipper/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/mitiok2002/clipper/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/mitiok2002/clipper/compare/v0.9.2...v0.9.3
