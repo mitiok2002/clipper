@@ -35,6 +35,8 @@ pub const ERR_NO_ONLINE_DEVICES: &str = "No paired devices are online right now"
 pub struct OnlinePeer {
     pub peer_id: String,
     pub device_name: String,
+    #[serde(default)]
+    pub connection_type: Option<crate::network::PeerConnectionType>,
 }
 /// Chunks in flight per peer. Each chunk costs a few round trips (stream setup,
 /// flow-control windows), and phone Wi-Fi often has 50-100 ms of latency.
@@ -210,6 +212,7 @@ impl Drop for StagedFile {
 /// Returns paired devices that are currently online (in `ready_peers`), preserving paired order.
 pub async fn online_paired_peers(state: &crate::state::AppState) -> Vec<OnlinePeer> {
     let ready = state.ready_peers.read().await.clone();
+    let conn_types = state.peer_connection_types.read().await.clone();
     let paired = state.paired_peers.read().await;
     paired
         .iter()
@@ -217,6 +220,7 @@ pub async fn online_paired_peers(state: &crate::state::AppState) -> Vec<OnlinePe
         .map(|p| OnlinePeer {
             peer_id: p.peer_id.clone(),
             device_name: p.device_name.clone(),
+            connection_type: conn_types.get(&p.peer_id).copied(),
         })
         .collect()
 }

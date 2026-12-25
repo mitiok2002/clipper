@@ -127,6 +127,14 @@ export async function cancelPairing(sessionId: string): Promise<void> {
   return invoke('cancel_pairing', { sessionId });
 }
 
+export async function createPairingInvite(): Promise<string> {
+  return invoke<string>('create_pairing_invite');
+}
+
+export async function joinPairingInvite(code: string): Promise<PairedPeer> {
+  return invoke<PairedPeer>('join_pairing_invite', { code });
+}
+
 export async function getPairingSessions(): Promise<PairingSession[]> {
   return invoke('get_pairing_sessions');
 }

@@ -719,47 +719,45 @@ impl VaultManager {
     }
 
     // =========================================================================
-    // Data Operations - libp2p Keypair
+    // Data Operations - iroh Secret Key
     // =========================================================================
 
-    /// Get libp2p keypair from the vault.
+    /// Get iroh 32-byte secret key from the vault.
     ///
-    /// Returns `None` if no keypair is stored or vault is not open.
-    /// The keypair is stored in protobuf encoding.
-    pub fn get_libp2p_keypair(&self) -> Result<Option<libp2p::identity::Keypair>> {
+    /// Returns `None` if no key is stored yet (e.g. migrating from a legacy vault).
+    pub fn get_iroh_secret_key(&self) -> Result<Option<[u8; 32]>> {
         if !self.is_open() {
             return Err(ClipperError::Storage("Vault is not open".into()));
         }
 
-        match &self.data.libp2p_keypair {
+        match &self.data.iroh_secret_key {
             Some(data) => {
-                let keypair =
-                    libp2p::identity::Keypair::from_protobuf_encoding(data).map_err(|e| {
-                        ClipperError::Storage(format!("Failed to decode libp2p keypair: {}", e))
-                    })?;
-                debug!("Loaded libp2p keypair from vault");
-                Ok(Some(keypair))
+                let bytes: [u8; 32] = data.as_slice().try_into().map_err(|_| {
+                    ClipperError::Storage(format!(
+                        "Invalid iroh secret key length: expected 32, got {}",
+                        data.len()
+                    ))
+                })?;
+                debug!("Loaded iroh secret key from vault");
+                Ok(Some(bytes))
             }
             None => {
-                debug!("No libp2p keypair in vault");
+                debug!("No iroh secret key in vault");
                 Ok(None)
             }
         }
     }
 
-    /// Set libp2p keypair in the vault.
+    /// Set iroh 32-byte secret key in the vault.
     ///
-    /// The keypair is stored in protobuf encoding. Call `flush()` to persist.
-    pub fn set_libp2p_keypair(&mut self, keypair: &libp2p::identity::Keypair) -> Result<()> {
+    /// Call `flush()` to persist.
+    pub fn set_iroh_secret_key(&mut self, bytes: [u8; 32]) -> Result<()> {
         if !self.is_open() {
             return Err(ClipperError::Storage("Vault is not open".into()));
         }
 
-        let data = keypair.to_protobuf_encoding().map_err(|e| {
-            ClipperError::Storage(format!("Failed to encode libp2p keypair: {}", e))
-        })?;
-        self.data.libp2p_keypair = Some(data);
-        debug!("Stored libp2p keypair in vault");
+        self.data.iroh_secret_key = Some(bytes.to_vec());
+        debug!("Stored iroh secret key in vault");
         Ok(())
     }
 

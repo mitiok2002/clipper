@@ -46,7 +46,7 @@ pub(crate) fn init_logging() {
         let _ = tracing_subscriber::registry()
             .with(
                 tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| "clipper_app=debug,libp2p=info".into()),
+                    .unwrap_or_else(|_| "clipper_app=debug,clipper_app_lib=debug,iroh=warn".into()),
             )
             .with(tracing_subscriber::fmt::layer())
             .try_init();
@@ -180,6 +180,8 @@ pub fn run() {
             commands::respond_to_pairing,
             commands::confirm_pairing,
             commands::cancel_pairing,
+            commands::create_pairing_invite,
+            commands::join_pairing_invite,
             commands::get_clipboard_history,
             commands::set_clipboard,
             commands::copy_history_entry,
@@ -355,6 +357,7 @@ pub fn run() {
                                 let mut ready = state.ready_peers.write().await;
                                 ready.clear();
                             }
+                            state.peer_connection_types.write().await.clear();
                             debug!("Cleared ready peers on background");
                             notify_online_peers_changed(&state).await;
                         }
@@ -718,7 +721,6 @@ pub(crate) async fn paired_peer_addresses(state: &AppState) -> Vec<(String, Vec<
         .read()
         .await
         .iter()
-        .filter(|p| !p.last_known_addresses.is_empty())
         .map(|p| (p.peer_id.clone(), p.last_known_addresses.clone()))
         .collect()
 }
@@ -767,12 +769,6 @@ pub(crate) async fn refresh_network() {
         return;
     };
     let _ = tx.send(NetworkCommand::RefreshNetwork).await;
-    let paired_peer_addresses = paired_peer_addresses(state).await;
-    let _ = tx
-        .send(NetworkCommand::ReconnectPeers {
-            paired_peer_addresses,
-        })
-        .await;
 }
 
 pub fn mark_services_stopped() {
@@ -1040,16 +1036,34 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
     // Get settings for clipboard poll interval
     let settings = state.settings.read().await.clone();
 
-    // Get libp2p keypair from vault manager
-    let libp2p_keypair = {
-        let manager = state.vault_manager.read().await;
-        manager
-            .as_ref()
-            .ok_or("Vault not unlocked")?
-            .get_libp2p_keypair()?
-            .ok_or("libp2p keypair not found in vault")?
+    // Get iroh secret key from vault manager (migrating if missing)
+    let iroh_secret_key = {
+        let mut manager = state.vault_manager.write().await;
+        let m = manager.as_mut().ok_or("Vault not unlocked")?;
+        match m.get_iroh_secret_key()? {
+            Some(bytes) => bytes,
+            None => {
+                let bytes = iroh::SecretKey::generate().to_bytes();
+                m.set_iroh_secret_key(bytes)?;
+                m.flush()?;
+                bytes
+            }
+        }
     };
-    info!("Loaded libp2p keypair from vault");
+    let local_endpoint_id = iroh::SecretKey::from_bytes(&iroh_secret_key)
+        .public()
+        .to_string();
+    *state.endpoint_id.write().await = Some(local_endpoint_id.clone());
+    info!("Loaded iroh secret key (endpoint ID: {})", local_endpoint_id);
+
+    // Seed trusted peers set from persisted paired peers
+    let initial_trusted_peers: std::collections::HashSet<iroh::EndpointId> = {
+        let peers = state.paired_peers.read().await;
+        peers
+            .iter()
+            .filter_map(|p| std::str::FromStr::from_str(&p.peer_id).ok())
+            .collect()
+    };
 
     // Create channels
     let (network_cmd_tx, network_cmd_rx) = mpsc::channel::<NetworkCommand>(100);
@@ -1068,8 +1082,9 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
 
     spawn_paired_redial(network_cmd_tx.clone());
 
-    // Get device name for network identification
+    // Get device name and lan_only mode for network identification
     let device_name = identity.device_name.clone();
+    let lan_only = settings.lan_only;
 
     // Start network manager
     let network_event_tx_clone = network_event_tx.clone();
@@ -1077,14 +1092,16 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
         match NetworkManager::new(
             network_cmd_rx,
             network_event_tx_clone,
-            libp2p_keypair,
+            iroh_secret_key,
             device_name,
+            lan_only,
+            initial_trusted_peers,
         )
         .await
         {
             Ok(mut manager) => {
                 info!(
-                    "Network manager started, peer ID: {}",
+                    "Network manager started, endpoint ID: {}",
                     manager.local_peer_id()
                 );
                 manager.run().await;
@@ -1168,9 +1185,10 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                                     file_name: None,
                                 };
 
-                                // 1. Send via gossipsub (fire-and-forget)
+                                // 1. Send directly to this peer (wakes dial if disconnected)
                                 if let Err(e) = network_cmd_tx_clipboard
-                                    .send(NetworkCommand::BroadcastClipboard {
+                                    .send(NetworkCommand::SendClipboard {
+                                        peer_id: peer.peer_id.clone(),
                                         message: msg.clone(),
                                     })
                                     .await
@@ -1356,11 +1374,12 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                 }
 
                 NetworkEvent::PeerDisconnected(ref peer_id) => {
-                    // Remove from ready_peers
+                    // Remove from ready_peers and path types
                     {
                         let mut ready = state.ready_peers.write().await;
                         ready.remove(peer_id);
                     }
+                    state.peer_connection_types.write().await.remove(peer_id);
 
                     let _ = sync_core::emit("peer-disconnected", peer_id);
                     tray::refresh_tray_global();
@@ -1381,9 +1400,14 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                     notify_online_peers_changed(state).await;
 
                     // Decrement pending dials and notify if all done
-                    let prev = state.pending_dials.fetch_sub(1, Ordering::SeqCst);
-                    if prev <= 1 {
-                        state.dials_complete_notify.notify_waiters();
+                    if let Ok(prev) = state.pending_dials.fetch_update(
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                        |n| (n > 0).then_some(n - 1),
+                    ) {
+                        if prev == 1 {
+                            state.dials_complete_notify.notify_waiters();
+                        }
                     }
 
                     // When a peer becomes ready, we request sync from them.
@@ -1405,15 +1429,31 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                 }
 
                 NetworkEvent::PeerNotReady { ref peer_id } => {
-                    // Remove from ready_peers - no longer able to receive messages
+                    // Remove from ready_peers and path types - no longer able to receive messages
                     {
                         let mut ready = state.ready_peers.write().await;
                         ready.remove(peer_id);
                     }
+                    state.peer_connection_types.write().await.remove(peer_id);
                     tray::refresh_tray_global();
                     notify_online_peers_changed(state).await;
 
-                    debug!("Peer {} no longer ready (gossipsub unsubscribed)", peer_id);
+                    debug!("Peer {} no longer ready", peer_id);
+                }
+
+                NetworkEvent::PeerConnectionTypeChanged {
+                    peer_id,
+                    connection_type,
+                } => {
+                    let changed = {
+                        let mut types = state.peer_connection_types.write().await;
+                        let prev = types.insert(peer_id.clone(), connection_type);
+                        prev != Some(connection_type)
+                    };
+                    if changed {
+                        debug!("Peer {} connection type -> {:?}", peer_id, connection_type);
+                        notify_online_peers_changed(state).await;
+                    }
                 }
 
                 NetworkEvent::PairingRequestReceived {
@@ -1439,14 +1479,40 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                             .with_peer_addresses(peer_addresses);
 
                     let mut sessions = state.pairing_sessions.write().await;
-                    // Clean up expired sessions before adding a new one
-                    sessions.retain(|s| !s.is_expired());
+                    // Clean up expired sessions and superseded incoming requests from the same peer
+                    #[cfg(target_os = "android")]
+                    let mut stale_notifications: Vec<String> = Vec::new();
+                    sessions.retain(|s| {
+                        let expired = s.is_expired();
+                        let superseded = !s.is_initiator
+                            && s.peer_id == peer_id
+                            && s.state == security::PairingState::Initiated;
+                        #[cfg(target_os = "android")]
+                        if (expired || superseded) && !s.is_initiator {
+                            stale_notifications.push(s.session_id.clone());
+                        }
+                        !expired && !superseded
+                    });
                     sessions.push(session);
+                    drop(sessions);
 
-                    // Note: Background pairing notifications are not possible on mobile.
-                    // Mobile platforms (iOS/Android) terminate network connections when
-                    // the app is backgrounded, so pairing requests cannot be received.
-                    // Users must keep the app open on both devices during pairing.
+                    #[cfg(target_os = "android")]
+                    {
+                        for old_id in stale_notifications {
+                            android_bridge::cancel_pairing_notification(&old_id);
+                        }
+                        let ui_ready = sync_core::app().is_some()
+                            && *state.is_foreground.read().await
+                            && *state.vault_status.read().await == VaultStatus::Unlocked;
+                        if !ui_ready {
+                            android_bridge::notify_pairing_request(&session_id, &request.device_name);
+                        }
+                    }
+
+                    #[cfg(desktop)]
+                    if let Some(app) = sync_core::app() {
+                        show_main_window(app);
+                    }
 
                     let _ = sync_core::emit(
                         "pairing-request",
@@ -1617,6 +1683,13 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                         discovered.retain(|p| p.peer_id != peer_id);
                     }
 
+                    // Authorize peer for SYNC_ALPN / FILE_ALPN and open sync stream
+                    let _ = network_cmd_tx
+                        .send(NetworkCommand::AddTrustedPeer {
+                            peer_id: peer_id.clone(),
+                        })
+                        .await;
+
                     let _ = sync_core::emit(
                         "pairing-complete",
                         serde_json::json!({
@@ -1625,6 +1698,8 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                             "deviceName": final_device_name,
                         }),
                     );
+                    #[cfg(target_os = "android")]
+                    android_bridge::cancel_pairing_notification(&session_id);
                     tray::refresh_tray_global();
                     notify_online_peers_changed(state).await;
                 }
@@ -1635,6 +1710,8 @@ pub async fn start_network_services() -> Result<(), Box<dyn std::error::Error + 
                     {
                         session.state = security::PairingState::Failed(error.clone());
                     }
+                    #[cfg(target_os = "android")]
+                    android_bridge::cancel_pairing_notification(&session_id);
                     let _ = sync_core::emit(
                         "pairing-failed",
                         serde_json::json!({

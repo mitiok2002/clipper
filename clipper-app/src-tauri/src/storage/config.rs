@@ -110,6 +110,8 @@ pub struct AppSettings {
     pub drop_window_enabled: bool,
     /// Screen edge where the floating drop zone window appears.
     pub drop_window_position: DropWindowPosition,
+    /// When true, restrict networking to LAN only (disable iroh relay & public discovery).
+    pub lan_only: bool,
 }
 
 impl Default for AppSettings {
@@ -144,6 +146,7 @@ impl Default for AppSettings {
             screen_lock_pin_hash: None,
             drop_window_enabled: true,
             drop_window_position: DropWindowPosition::Edge,
+            lan_only: false,
         }
     }
 }
@@ -399,5 +402,19 @@ mod tests {
         let right: AppSettings =
             serde_json::from_str(r#"{"drop_window_position":"right"}"#).expect("deserialize right");
         assert_eq!(right.drop_window_position, DropWindowPosition::Right);
+    }
+
+    #[test]
+    fn default_lan_only_is_false_and_backward_compatible() {
+        let settings = AppSettings::default();
+        assert!(!settings.lan_only);
+
+        let old_json = r#"{"device_name":"TestDevice","auto_sync_enabled":true}"#;
+        let parsed: AppSettings = serde_json::from_str(old_json).expect("deserialize old settings");
+        assert!(!parsed.lan_only);
+
+        let enabled: AppSettings =
+            serde_json::from_str(r#"{"lan_only":true}"#).expect("deserialize lan_only true");
+        assert!(enabled.lan_only);
     }
 }

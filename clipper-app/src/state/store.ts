@@ -8,6 +8,7 @@ import type {
   NetworkStatus,
   PairedPeer,
   PairingSession,
+  PeerConnectionType,
   SecretStorageStatus,
   TransferProgress,
   VaultStatus,
@@ -51,6 +52,7 @@ export interface AppState {
   discoveredPeers: DiscoveredPeer[];
   pairedPeers: PairedPeer[];
   onlinePeerIds: string[];
+  onlinePeerTypes: Record<string, PeerConnectionType>;
 
   // Clipboard
   clipboardHistory: ClipboardEntry[];
@@ -122,6 +124,7 @@ class Store {
       discoveredPeers: [],
       pairedPeers: [],
       onlinePeerIds: [],
+      onlinePeerTypes: {},
       clipboardHistory: [],
       activePairingSession: null,
       currentView: 'dashboard',
@@ -157,6 +160,7 @@ class Store {
         global_shortcut: 'CommandOrControl+Shift+D',
         drop_window_enabled: true,
         drop_window_position: 'edge',
+        lan_only: false,
       },
       deviceInfo: null,
       isLoading: true,
@@ -324,6 +328,12 @@ class Store {
   removePairedPeer(peerId: string): void {
     this.update('pairedPeers', (peers) => peers.filter((p) => p.peer_id !== peerId));
     this.update('onlinePeerIds', (ids) => ids.filter((id) => id !== peerId));
+    this.update('onlinePeerTypes', (types) => {
+      if (!(peerId in types)) return types;
+      const next = { ...types };
+      delete next[peerId];
+      return next;
+    });
   }
 
   updatePeerName(peerId: string, deviceName: string): void {

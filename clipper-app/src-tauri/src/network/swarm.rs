@@ -1,59 +1,192 @@
-use chrono::Utc;
-use futures::StreamExt;
-use libp2p::{
-    gossipsub, identify, mdns, noise,
-    request_response::{self, OutboundRequestId, ResponseChannel},
-    swarm::SwarmEvent,
-    tcp, yamux, Multiaddr, PeerId, Swarm,
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::str::FromStr;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
 };
-use futures::future::BoxFuture;
-use futures::stream::FuturesUnordered;
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+
+use chrono::Utc;
+use data_encoding::BASE32_NOPAD;
+use futures::StreamExt;
+use iroh::{
+    address_lookup::{MemoryLookup, UserData},
+    endpoint::{presets, Connection, PathEvent, RecvStream, SendStream},
+    protocol::{AcceptError, ProtocolHandler, Router},
+    Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr,
+};
+use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use rand::Rng;
+use tokio::sync::{mpsc, oneshot, RwLock};
 use tracing::{debug, error, info, warn};
 
-use super::behaviour::{
-    ClipperBehaviour, PairingRequest as ReqPairingRequest,
-    PairingResponse as ReqPairingResponse,
+use super::events::{
+    ConnectedPeer, DiscoveredPeer, NetworkEvent, NetworkStatus, PeerConnectionType,
 };
-use super::file_protocol::{FileRequest, FileResponse};
-use super::events::{ConnectedPeer, DiscoveredPeer, NetworkEvent, NetworkStatus};
-use super::protocol::{ClipboardMessage, DeviceAnnounceMessage, PairingMessage, ProtocolMessage};
+use super::file_protocol::{
+    read_file_request, read_file_response, write_file_request, write_file_response, FileRequest,
+    FileResponse, FILE_ALPN,
+};
+use super::protocol::{
+    ClipboardMessage, DeviceAnnounceMessage, InviteJoinRequest, InviteJoinResponse, PairingConfirm,
+    PairingMessage, ProtocolMessage, SyncMessage, MAX_FRAME_BYTES,
+};
+
+pub const SYNC_ALPN: &[u8] = b"/clipper/sync/1";
+pub const PAIR_ALPN: &[u8] = b"/clipper/pair/1";
+pub const INVITE_ALPN: &[u8] = b"/clipper/invite/1";
+
+const INVITE_PREFIX: &str = "CLP1-";
+const INVITE_TTL: Duration = Duration::from_secs(15 * 60);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
+const INVITE_TIMEOUT: Duration = Duration::from_secs(30);
+const PAIR_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Returns true iff `s` parses as a valid iroh `EndpointId` (rejects legacy libp2p IDs).
+pub fn is_valid_endpoint_id(s: &str) -> bool {
+    EndpointId::from_str(s).is_ok()
+}
+
+/// Classifies an iroh remote transport address into `Lan`, `P2p`, or `Relay`.
+pub fn classify_transport_addr(addr: &TransportAddr) -> PeerConnectionType {
+    match addr {
+        TransportAddr::Relay(_) => PeerConnectionType::Relay,
+        TransportAddr::Ip(sa) => {
+            if is_lan_ip(sa.ip()) {
+                PeerConnectionType::Lan
+            } else {
+                PeerConnectionType::P2p
+            }
+        }
+        _ => PeerConnectionType::P2p,
+    }
+}
+
+fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.is_private() || v4.is_link_local() || v4.is_loopback()
+            } else {
+                v6.is_loopback()
+                    || v6.is_unicast_link_local()
+                    || (v6.segments()[0] & 0xfe00 == 0xfc00)
+            }
+        }
+    }
+}
+
+/// Encodes a host `EndpointId` (32 bytes) and one-time invite token (16 bytes) as `"CLP1-..."`.
+pub fn encode_invite_code(host_id: EndpointId, token: [u8; 16]) -> String {
+    let mut raw = Vec::with_capacity(48);
+    raw.extend_from_slice(host_id.as_bytes());
+    raw.extend_from_slice(&token);
+    format!("{INVITE_PREFIX}{}", BASE32_NOPAD.encode(&raw))
+}
+
+/// Decodes a `"CLP1-..."` invite code (ignoring whitespace and letter case).
+pub fn decode_invite_code(code: &str) -> Result<(EndpointId, [u8; 16]), String> {
+    let normalized: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    let body = normalized
+        .strip_prefix(INVITE_PREFIX)
+        .ok_or_else(|| "INVITE_INVALID_PREFIX".to_string())?;
+    let raw = BASE32_NOPAD
+        .decode(body.as_bytes())
+        .map_err(|_| "INVITE_CORRUPTED".to_string())?;
+    if raw.len() != 48 {
+        return Err("INVITE_CORRUPTED".to_string());
+    }
+    let id_bytes: [u8; 32] = raw[..32]
+        .try_into()
+        .map_err(|_| "INVITE_CORRUPTED".to_string())?;
+    let host_id = EndpointId::from_bytes(&id_bytes)
+        .map_err(|_| "INVITE_CORRUPTED".to_string())?;
+    let token: [u8; 16] = raw[32..48]
+        .try_into()
+        .map_err(|_| "INVITE_CORRUPTED".to_string())?;
+    Ok((host_id, token))
+}
+
+/// Resolver for iroh's relay and address-lookup hosts: DNS-over-HTTPS to Cloudflare, Google and
+/// Quad9 only. Avoids ISP/router plain-DNS poisoning and avoids reading Android system DNS config.
+pub fn dns_resolver() -> iroh::dns::DnsResolver {
+    use iroh::dns::{DnsResolver, NameserverConfig};
+    let servers = [
+        "1.1.1.1",
+        "8.8.8.8",
+        "9.9.9.9",
+        "1.0.0.1",
+        "8.8.4.4",
+        "149.112.112.112",
+    ];
+    DnsResolver::builder()
+        .add_nameserver_configs(
+            servers
+                .iter()
+                .map(|ip| NameserverConfig::https(ip.parse().unwrap())),
+        )
+        .disable_fallback()
+        .build()
+}
+
+fn truncate_user_data(name: &str) -> Option<UserData> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.len().min(UserData::MAX_LENGTH);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    UserData::from_str(&trimmed[..end]).ok()
+}
 
 #[derive(Debug)]
 pub enum NetworkCommand {
     StartListening,
     StopListening,
-    /// Tear down the swarm and end the manager task. Sent when the vault is locked so no
-    /// clipboard traffic continues behind the lock screen.
+    /// Tear down the router and end the manager task.
     Shutdown,
     SendPairingRequest {
         peer_id: String,
         message: Vec<u8>,
     },
     /// Send a pairing challenge (PIN) as a response to an incoming pairing request.
-    /// The NetworkManager will look up the stored ResponseChannel for this peer.
     SendPairingChallenge {
         peer_id: String,
         session_id: String,
         pin: String,
         device_name: String,
-        public_key: Vec<u8>, // Our X25519 public key for ECDH
+        public_key: Vec<u8>,
     },
-    /// Reject a pairing request
+    /// Reject a pairing request.
     RejectPairing {
         peer_id: String,
         session_id: String,
     },
-    /// Send pairing confirmation (after PIN verification on initiator side)
+    /// Cancel a pending incoming pairing session and close any cached pairing connection.
+    CancelPairing {
+        peer_id: String,
+        session_id: String,
+    },
+    /// Send pairing confirmation (after PIN verification on initiator side).
     SendPairingConfirm {
         peer_id: String,
         session_id: String,
         success: bool,
         device_name: String,
     },
-    BroadcastClipboard {
+    SendClipboard {
+        peer_id: String,
         message: ClipboardMessage,
     },
     GetPeers,
@@ -63,953 +196,1362 @@ pub enum NetworkCommand {
         request: FileRequest,
         reply: oneshot::Sender<Result<FileResponse, String>>,
     },
-    /// The device's networks changed (e.g. Wi-Fi came up after boot): drop every connection,
-    /// rebuild the swarm so mDNS and listeners bind to the current interfaces, and rediscover.
+    /// Notify iroh that the device's networks changed and redial paired peers.
     RefreshNetwork,
-    /// Force reconnection to all discovered peers (used after app resume from background).
-    /// Also attempts to reconnect to paired peers using their last-known addresses
-    /// as fallback when mDNS hasn't rediscovered them yet.
+    /// Force reconnection to paired peers not currently connected.
     ReconnectPeers {
-        /// Paired peers with their last-known addresses (from vault).
-        /// Used as fallback when peer is not in discovered_peers.
-        /// Format: Vec<(peer_id, Vec<address>)>
         paired_peer_addresses: Vec<(String, Vec<String>)>,
     },
-    /// Re-emit PeerDiscovered event for a specific peer (used after unpairing to make peer
-    /// appear in discovered list again)
+    /// Re-emit PeerDiscovered event for a specific peer (used after unpairing).
     #[allow(dead_code)]
     RefreshPeer {
         peer_id: String,
     },
-    /// Broadcast device name to all peers on the network.
-    /// Used when device name is changed in settings.
-    /// NetworkManager will use its own local peer_id in the announcement.
+    /// Update announced device name and broadcast to connected peers.
     AnnounceDeviceName {
         device_name: String,
     },
-
     /// Request sync from a specific peer (hash-first protocol).
-    /// Sent when we reconnect after being offline to get missed messages.
-    /// Peer will respond with HashListResponse containing available message hashes.
     RequestSync {
         peer_id: String,
     },
-
     /// Request full content for a specific hash (after receiving HashListResponse).
-    /// Peer will respond with ContentResponse containing the full ClipboardMessage.
     RequestContent {
         peer_id: String,
         hash: String,
     },
-
     /// Send hash list response to a peer who requested sync.
-    /// Contains hashes of messages we have buffered for them.
     SendHashListResponse {
         peer_id: String,
         hashes: Vec<super::protocol::MessageHash>,
     },
-
     /// Send content response to a peer who requested a specific message.
-    /// Contains the full ClipboardMessage (already encrypted for the requesting peer).
     SendContentResponse {
         peer_id: String,
-        message: super::protocol::ClipboardMessage,
+        message: ClipboardMessage,
+    },
+    /// Authorize a newly paired peer for SYNC_ALPN / FILE_ALPN and initiate connection.
+    AddTrustedPeer {
+        peer_id: String,
+    },
+    /// Revoke trust for an unpaired peer and immediately drop any active connections.
+    RemoveTrustedPeer {
+        peer_id: String,
+    },
+    /// Generate a single-use internet invite code (`CLP1-...`).
+    CreatePairingInvite {
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// Dial a host endpoint on `INVITE_ALPN` and exchange pairing credentials.
+    JoinPairingInvite {
+        host_id: EndpointId,
+        token: [u8; 16],
+        device_name: String,
+        public_key: Vec<u8>,
+        reply: oneshot::Sender<Result<InviteJoinResponse, String>>,
     },
 }
 
-pub struct NetworkManager {
-    swarm: Swarm<ClipperBehaviour>,
-    command_rx: mpsc::Receiver<NetworkCommand>,
+const PRIORITY_MAX_CLIPBOARD_BYTES: usize = 16 * 1024;
+
+fn is_priority_msg(msg: &ProtocolMessage) -> bool {
+    match msg {
+        ProtocolMessage::DeviceAnnounce(_)
+        | ProtocolMessage::Heartbeat(_)
+        | ProtocolMessage::Pairing(_)
+        | ProtocolMessage::Sync(SyncMessage::Request { .. })
+        | ProtocolMessage::Sync(SyncMessage::HashListResponse { .. })
+        | ProtocolMessage::Sync(SyncMessage::ContentRequest { .. }) => true,
+        ProtocolMessage::Clipboard(m)
+        | ProtocolMessage::Sync(SyncMessage::ContentResponse { message: m }) => {
+            m.content_type.is_none()
+                && m.file_name.is_none()
+                && m.encrypted_content.len() <= PRIORITY_MAX_CLIPBOARD_BYTES
+        }
+    }
+}
+
+struct ActivePeer {
+    conn_id: u64,
+    conn: Connection,
+    ctl_tx: mpsc::UnboundedSender<ProtocolMessage>,
+    bulk_tx: mpsc::UnboundedSender<ProtocolMessage>,
+}
+
+#[derive(Clone)]
+struct Inner {
+    endpoint: Endpoint,
+    memory: MemoryLookup,
     event_tx: mpsc::Sender<NetworkEvent>,
-    discovered_peers: HashMap<PeerId, DiscoveredPeer>,
-    connected_peers: HashMap<PeerId, ConnectedPeer>,
-    pending_responses: HashMap<PeerId, ResponseChannel<ReqPairingResponse>>,
-    /// Peers confirmed ready for broadcast (currently: subscribed to clipboard topic).
-    /// This is protocol-specific tracking; the protocol-agnostic state is in AppState.ready_peers.
-    ready_peers: HashMap<PeerId, Instant>,
-    /// Current device name (updated when settings change)
-    device_name: String,
-    local_key: libp2p::identity::Keypair,
-    /// Outbound file requests waiting for their answer.
-    pending_file_requests: HashMap<OutboundRequestId, oneshot::Sender<Result<FileResponse, String>>>,
-    /// Inbound file requests being handled (disk I/O runs outside the swarm loop).
-    inbound_file_replies:
-        FuturesUnordered<BoxFuture<'static, (ResponseChannel<FileResponse>, FileResponse)>>,
-    /// Track outbound pairing request IDs to correlate OutboundFailure events
-    pending_pairing_requests: HashMap<OutboundRequestId, String>,
-    /// Cache device names that arrive (via Identify or DeviceAnnounce) before mDNS creates the peer entry
-    pending_device_names: HashMap<PeerId, String>,
+    trusted_peers: Arc<RwLock<HashSet<EndpointId>>>,
+    active_peers: Arc<Mutex<HashMap<EndpointId, Vec<ActivePeer>>>>,
+    file_conns: Arc<Mutex<HashMap<EndpointId, Connection>>>,
+    pair_conns: Arc<Mutex<HashMap<EndpointId, Connection>>>,
+    pending_pair_replies: Arc<Mutex<HashMap<String, (EndpointId, oneshot::Sender<ProtocolMessage>)>>>,
+    discovered_peers: Arc<RwLock<HashMap<EndpointId, DiscoveredPeer>>>,
+    invites: Arc<Mutex<HashMap<[u8; 16], Instant>>>,
+    dialing: Arc<Mutex<HashSet<EndpointId>>>,
+    device_name: Arc<RwLock<String>>,
+    next_conn: Arc<AtomicU64>,
+}
+
+impl Inner {
+    async fn is_trusted(&self, peer: &EndpointId) -> bool {
+        self.trusted_peers.read().await.contains(peer)
+    }
+
+    fn selected_connection_type(conn: &Connection) -> Option<PeerConnectionType> {
+        conn.paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| classify_transport_addr(p.remote_addr()))
+    }
+
+    fn has_open_peer(&self, peer: &EndpointId) -> bool {
+        self.active_peers
+            .lock()
+            .unwrap()
+            .get(peer)
+            .is_some_and(|conns| conns.iter().any(|p| p.conn.close_reason().is_none()))
+    }
+
+    fn send_to_peer(&self, peer: &EndpointId, msg: ProtocolMessage) -> bool {
+        let priority = is_priority_msg(&msg);
+        let tx = self.active_peers.lock().unwrap().get(peer).and_then(|conns| {
+            conns
+                .iter()
+                .rev()
+                .find(|p| p.conn.close_reason().is_none())
+                .or_else(|| conns.last())
+                .map(|p| {
+                    if priority {
+                        p.ctl_tx.clone()
+                    } else {
+                        p.bulk_tx.clone()
+                    }
+                })
+        });
+        if let Some(tx) = tx {
+            tx.send(msg).is_ok()
+        } else {
+            false
+        }
+    }
+
+    fn broadcast_msg(&self, msg: &ProtocolMessage) -> usize {
+        let priority = is_priority_msg(msg);
+        let txs: Vec<mpsc::UnboundedSender<ProtocolMessage>> = self
+            .active_peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|conns| {
+                conns
+                    .iter()
+                    .rev()
+                    .find(|p| p.conn.close_reason().is_none())
+                    .or_else(|| conns.last())
+                    .map(|p| {
+                        if priority {
+                            p.ctl_tx.clone()
+                        } else {
+                            p.bulk_tx.clone()
+                        }
+                    })
+            })
+            .collect();
+        let mut count = 0;
+        for tx in txs {
+            if tx.send(msg.clone()).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    async fn drop_peer(&self, peer: EndpointId) {
+        let active = self.active_peers.lock().unwrap().remove(&peer);
+        if let Some(conns) = active {
+            let had_any = !conns.is_empty();
+            for p in conns {
+                p.conn.close(2u32.into(), b"unpaired");
+            }
+            if had_any {
+                let _ = self
+                    .event_tx
+                    .send(NetworkEvent::PeerNotReady {
+                        peer_id: peer.to_string(),
+                    })
+                    .await;
+                let _ = self
+                    .event_tx
+                    .send(NetworkEvent::PeerDisconnected(peer.to_string()))
+                    .await;
+            }
+        }
+        if let Some(conn) = self.file_conns.lock().unwrap().remove(&peer) {
+            conn.close(2u32.into(), b"unpaired");
+        }
+        if let Some(conn) = self.pair_conns.lock().unwrap().remove(&peer) {
+            conn.close(2u32.into(), b"unpaired");
+        }
+        self.pending_pair_replies
+            .lock()
+            .unwrap()
+            .retain(|_, (id, _)| *id != peer);
+    }
+
+    fn spawn_dial_sync(&self, peer: EndpointId) {
+        self.spawn_dial_sync_inner(peer, false);
+    }
+
+    fn spawn_dial_sync_force(&self, peer: EndpointId) {
+        self.spawn_dial_sync_inner(peer, true);
+    }
+
+    fn spawn_dial_sync_inner(&self, peer: EndpointId, force: bool) {
+        if !force && self.has_open_peer(&peer) {
+            return;
+        }
+        if !self.dialing.lock().unwrap().insert(peer) {
+            return;
+        }
+        let inner = self.clone();
+        tokio::spawn(async move {
+            let res = inner.dial_sync(peer, force).await;
+            inner.dialing.lock().unwrap().remove(&peer);
+            if let Err(e) = res {
+                debug!("Sync dial to {} failed: {}", peer.fmt_short(), e);
+                let state = crate::sync_core::state();
+                if let Ok(prev) = state.pending_dials.fetch_update(
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                    |n| (n > 0).then_some(n - 1),
+                ) {
+                    if prev == 1 {
+                        state.dials_complete_notify.notify_waiters();
+                    }
+                }
+            }
+        });
+    }
+
+    async fn dial_sync(&self, peer: EndpointId, force: bool) -> Result<(), String> {
+        if !self.is_trusted(&peer).await {
+            return Err("peer not paired".into());
+        }
+        if !force && self.has_open_peer(&peer) {
+            return Ok(());
+        }
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(peer, SYNC_ALPN))
+            .await
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        // Re-check trust after handshake completes in case peer was removed while dialing
+        if !self.is_trusted(&peer).await {
+            conn.close(1u32.into(), b"not paired");
+            return Err("peer removed during dial".into());
+        }
+        let (send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+        self.run_sync_peer(peer, conn, send, recv).await;
+        Ok(())
+    }
+
+    async fn handle_sync_incoming(&self, conn: Connection) {
+        let remote = conn.remote_id();
+        if !self.is_trusted(&remote).await {
+            warn!("Rejected unpaired sync connection from {}", remote.fmt_short());
+            conn.close(1u32.into(), b"not paired");
+            return;
+        }
+        let (send, recv) = match conn.accept_bi().await {
+            Ok(s) => s,
+            Err(e) => {
+                debug!("Sync accept_bi failed for {}: {}", remote.fmt_short(), e);
+                return;
+            }
+        };
+        self.run_sync_peer(remote, conn, send, recv).await;
+    }
+
+    async fn run_sync_peer(
+        &self,
+        peer: EndpointId,
+        conn: Connection,
+        mut send: SendStream,
+        mut recv: RecvStream,
+    ) {
+        let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        let peer_str = peer.to_string();
+        let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<ProtocolMessage>();
+        let (bulk_tx, mut bulk_rx) = mpsc::unbounded_channel::<ProtocolMessage>();
+
+        let (was_empty, initial_type) = {
+            let mut peers = self.active_peers.lock().unwrap();
+            let list = peers.entry(peer).or_default();
+            list.retain(|p| p.conn.close_reason().is_none());
+            let was_empty = list.is_empty();
+            list.push(ActivePeer {
+                conn_id,
+                conn: conn.clone(),
+                ctl_tx: ctl_tx.clone(),
+                bulk_tx,
+            });
+            (was_empty, Self::selected_connection_type(&conn))
+        };
+
+        if was_empty {
+            let device_name = self
+                .discovered_peers
+                .read()
+                .await
+                .get(&peer)
+                .and_then(|p| p.device_name.clone())
+                .unwrap_or_else(|| "Unknown".to_string());
+
+            let _ = self
+                .event_tx
+                .send(NetworkEvent::PeerConnected(ConnectedPeer {
+                    peer_id: peer_str.clone(),
+                    device_name,
+                    connected_at: Utc::now(),
+                }))
+                .await;
+        }
+        let _ = self
+            .event_tx
+            .send(NetworkEvent::PeerReady {
+                peer_id: peer_str.clone(),
+            })
+            .await;
+
+        if let Some(conn_type) = initial_type {
+            let _ = self
+                .event_tx
+                .send(NetworkEvent::PeerConnectionTypeChanged {
+                    peer_id: peer_str.clone(),
+                    connection_type: conn_type,
+                })
+                .await;
+        }
+
+        // Send our current device name on stream open (works across relay/internet too)
+        let local_name = self.device_name.read().await.clone();
+        let _ = ctl_tx.send(ProtocolMessage::DeviceAnnounce(DeviceAnnounceMessage {
+            peer_id: self.endpoint.id().to_string(),
+            device_name: local_name,
+            timestamp: Utc::now(),
+        }));
+
+        // Writer task (control/small messages strictly ahead of bulk payloads)
+        let writer = tokio::spawn(async move {
+            loop {
+                let msg = tokio::select! {
+                    biased;
+                    m = ctl_rx.recv() => m,
+                    m = bulk_rx.recv() => m,
+                };
+                let Some(msg) = msg else {
+                    break;
+                };
+                let bytes = match msg.to_bytes() {
+                    Ok(b) => b,
+                    Err(e) => {
+                        warn!("Failed to serialize sync message: {}", e);
+                        continue;
+                    }
+                };
+                if write_json_frame(&mut send, &bytes).await.is_err() {
+                    break;
+                }
+            }
+            let _ = send.finish();
+        });
+
+        // Path watcher task
+        let path_watcher = {
+            let inner = self.clone();
+            let conn_for_paths = conn.clone();
+            let peer_str_for_paths = peer_str.clone();
+            tokio::spawn(async move {
+                let mut last_type = initial_type;
+                let mut events = conn_for_paths.path_events();
+                while let Some(ev) = events.next().await {
+                    let next_type = match ev {
+                        PathEvent::Selected { remote_addr, .. } => {
+                            Some(classify_transport_addr(&remote_addr))
+                        }
+                        PathEvent::Lagged { .. } => Self::selected_connection_type(&conn_for_paths),
+                        _ => None,
+                    };
+                    if let Some(t) = next_type {
+                        let (still_present, is_newest) = {
+                            let peers = inner.active_peers.lock().unwrap();
+                            match peers.get(&peer) {
+                                Some(list) => (
+                                    list.iter().any(|p| p.conn_id == conn_id),
+                                    list.last().is_some_and(|p| p.conn_id == conn_id),
+                                ),
+                                None => (false, false),
+                            }
+                        };
+                        if !still_present {
+                            break;
+                        }
+                        if is_newest && last_type != Some(t) {
+                            last_type = Some(t);
+                            let _ = inner
+                                .event_tx
+                                .send(NetworkEvent::PeerConnectionTypeChanged {
+                                    peer_id: peer_str_for_paths.clone(),
+                                    connection_type: t,
+                                })
+                                .await;
+                        }
+                    }
+                }
+            })
+        };
+
+        // Reader loop
+        loop {
+            let frame = match read_json_frame(&mut recv).await {
+                Ok(f) => f,
+                Err(e) => {
+                    debug!("Sync stream closed for {}: {}", peer.fmt_short(), e);
+                    break;
+                }
+            };
+            if !self.is_trusted(&peer).await {
+                warn!("Closing sync stream for removed peer {}", peer.fmt_short());
+                break;
+            }
+            match ProtocolMessage::from_bytes(&frame) {
+                Ok(ProtocolMessage::Clipboard(clipboard_msg)) => {
+                    let _ = self
+                        .event_tx
+                        .send(NetworkEvent::ClipboardReceived(clipboard_msg))
+                        .await;
+                }
+                Ok(ProtocolMessage::DeviceAnnounce(announce_msg)) => {
+                    // Use authenticated QUIC peer identity rather than untrusted body field
+                    let _ = self
+                        .event_tx
+                        .send(NetworkEvent::PeerNameUpdated {
+                            peer_id: peer_str.clone(),
+                            device_name: announce_msg.device_name.clone(),
+                        })
+                        .await;
+                    let mut discovered = self.discovered_peers.write().await;
+                    if let Some(entry) = discovered.get_mut(&peer) {
+                        if entry.device_name.as_deref() != Some(announce_msg.device_name.as_str()) {
+                            entry.device_name = Some(announce_msg.device_name);
+                            let _ = self
+                                .event_tx
+                                .send(NetworkEvent::PeerDiscovered(entry.clone()))
+                                .await;
+                        }
+                    }
+                }
+                Ok(ProtocolMessage::Sync(sync_msg)) => match sync_msg {
+                    SyncMessage::Request { .. } => {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::SyncRequestReceived {
+                                peer_id: peer_str.clone(),
+                            })
+                            .await;
+                    }
+                    SyncMessage::ContentRequest { hash } => {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::SyncContentRequestReceived {
+                                peer_id: peer_str.clone(),
+                                hash,
+                            })
+                            .await;
+                    }
+                    SyncMessage::HashListResponse { hashes } => {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::SyncHashListReceived {
+                                peer_id: peer_str.clone(),
+                                hashes,
+                            })
+                            .await;
+                    }
+                    SyncMessage::ContentResponse { message } => {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::SyncContentReceived {
+                                peer_id: peer_str.clone(),
+                                message,
+                            })
+                            .await;
+                    }
+                },
+                Ok(other) => {
+                    debug!("Ignoring unexpected message on sync stream: {:?}", other);
+                }
+                Err(e) => {
+                    warn!("Failed to parse sync frame from {}: {}", peer.fmt_short(), e);
+                }
+            }
+        }
+
+        writer.abort();
+        path_watcher.abort();
+        conn.close(0u32.into(), b"bye");
+
+        let remaining_type = {
+            let mut peers = self.active_peers.lock().unwrap();
+            if let Some(list) = peers.get_mut(&peer) {
+                list.retain(|p| p.conn_id != conn_id);
+                if list.is_empty() {
+                    peers.remove(&peer);
+                    None
+                } else {
+                    let newest = list
+                        .iter()
+                        .rev()
+                        .find(|p| p.conn.close_reason().is_none())
+                        .or_else(|| list.last());
+                    Some(newest.and_then(|p| Self::selected_connection_type(&p.conn)))
+                }
+            } else {
+                return;
+            }
+        };
+        match remaining_type {
+            None => {
+                let _ = self
+                    .event_tx
+                    .send(NetworkEvent::PeerNotReady {
+                        peer_id: peer_str.clone(),
+                    })
+                    .await;
+                let _ = self
+                    .event_tx
+                    .send(NetworkEvent::PeerDisconnected(peer_str))
+                    .await;
+            }
+            Some(Some(conn_type)) => {
+                let _ = self
+                    .event_tx
+                    .send(NetworkEvent::PeerConnectionTypeChanged {
+                        peer_id: peer_str,
+                        connection_type: conn_type,
+                    })
+                    .await;
+            }
+            Some(None) => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ PAIR_ALPN
+
+    async fn get_or_dial_pair_conn(&self, peer: EndpointId) -> Result<Connection, String> {
+        let existing = self
+            .pair_conns
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .filter(|c| c.close_reason().is_none())
+            .cloned();
+        if let Some(conn) = existing {
+            return Ok(conn);
+        }
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(peer, PAIR_ALPN))
+            .await
+            .map_err(|_| {
+                warn!("Pair dial to {} timed out", peer.fmt_short());
+                "PAIR_TIMEOUT".to_string()
+            })?
+            .map_err(|e| {
+                warn!("Pair dial to {} failed: {}", peer.fmt_short(), e);
+                "PAIR_UNREACHABLE".to_string()
+            })?;
+        self.pair_conns.lock().unwrap().insert(peer, conn.clone());
+        Ok(conn)
+    }
+
+    async fn handle_pair_incoming(&self, conn: Connection) {
+        let remote = conn.remote_id();
+        let peer_str = remote.to_string();
+        loop {
+            let (mut send, mut recv) = match conn.accept_bi().await {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let frame = match read_json_frame(&mut recv).await {
+                Ok(f) => f,
+                Err(e) => {
+                    debug!("Pair read failed from {}: {}", remote.fmt_short(), e);
+                    break;
+                }
+            };
+            let Ok(protocol_msg) = ProtocolMessage::from_bytes(&frame) else {
+                warn!("Invalid pairing frame from {}", remote.fmt_short());
+                continue;
+            };
+            match protocol_msg {
+                ProtocolMessage::Pairing(PairingMessage::Request(req)) => {
+                    let (reply_tx, reply_rx) = oneshot::channel::<ProtocolMessage>();
+                    let session_id = req.session_id.clone();
+                    self.pending_pair_replies
+                        .lock()
+                        .unwrap()
+                        .insert(session_id.clone(), (remote, reply_tx));
+                    let _ = self
+                        .event_tx
+                        .send(NetworkEvent::PairingRequestReceived {
+                            session_id: session_id.clone(),
+                            peer_id: peer_str.clone(),
+                            request: req,
+                        })
+                        .await;
+                    let inner = self.clone();
+                    tokio::spawn(async move {
+                        match tokio::time::timeout(PAIR_REPLY_TIMEOUT, reply_rx).await {
+                            Ok(Ok(reply_msg)) => {
+                                let is_challenge = matches!(
+                                    reply_msg,
+                                    ProtocolMessage::Pairing(PairingMessage::Challenge(_))
+                                );
+                                if let Ok(bytes) = reply_msg.to_bytes() {
+                                    if let Err(e) = write_json_frame(&mut send, &bytes).await {
+                                        warn!(
+                                            "Failed to write pairing reply to {}: {}",
+                                            remote.fmt_short(),
+                                            e
+                                        );
+                                        if is_challenge {
+                                            let _ = inner
+                                                .event_tx
+                                                .send(NetworkEvent::PairingFailed {
+                                                    session_id: session_id.clone(),
+                                                    error: "PAIR_CONNECTION_LOST".to_string(),
+                                                })
+                                                .await;
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(Err(_)) => {
+                                inner.pending_pair_replies.lock().unwrap().remove(&session_id);
+                            }
+                            Err(_) => {
+                                inner.pending_pair_replies.lock().unwrap().remove(&session_id);
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::PairingFailed {
+                                        session_id,
+                                        error: "PAIR_TIMEOUT".to_string(),
+                                    })
+                                    .await;
+                            }
+                        }
+                        let _ = send.finish();
+                    });
+                }
+                ProtocolMessage::Pairing(PairingMessage::Confirm(confirm)) => {
+                    let initiator_device_name = confirm
+                        .device_name
+                        .clone()
+                        .unwrap_or_else(|| "Unknown Device".to_string());
+                    let ack = PairingConfirm {
+                        session_id: confirm.session_id.clone(),
+                        success: confirm.success,
+                        error: confirm.error.clone(),
+                        device_name: None,
+                    };
+                    let ack_msg = ProtocolMessage::Pairing(PairingMessage::Confirm(ack));
+                    if let Ok(bytes) = ack_msg.to_bytes() {
+                        let _ = write_json_frame(&mut send, &bytes).await;
+                    }
+                    let _ = send.finish();
+
+                    if confirm.success {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::PairingComplete {
+                                session_id: confirm.session_id,
+                                peer_id: peer_str.clone(),
+                                device_name: initiator_device_name,
+                            })
+                            .await;
+                    } else {
+                        let _ = self
+                            .event_tx
+                            .send(NetworkEvent::PairingFailed {
+                                session_id: confirm.session_id,
+                                error: confirm
+                                    .error
+                                    .unwrap_or_else(|| "PAIR_CANCELLED".to_string()),
+                            })
+                            .await;
+                    }
+                }
+                _ => {
+                    debug!("Unexpected message on pair stream from {}", remote.fmt_short());
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ INVITE_ALPN
+
+    fn create_invite_code(&self) -> String {
+        let mut token = [0u8; 16];
+        rand::rng().fill_bytes(&mut token);
+        let mut invites = self.invites.lock().unwrap();
+        invites.retain(|_, t| t.elapsed() < INVITE_TTL);
+        invites.insert(token, Instant::now());
+        encode_invite_code(self.endpoint.id(), token)
+    }
+
+    fn take_invite(&self, token: &[u8]) -> bool {
+        let Ok(token): Result<[u8; 16], _> = token.try_into() else {
+            return false;
+        };
+        let mut invites = self.invites.lock().unwrap();
+        match invites.remove(&token) {
+            Some(created) => created.elapsed() < INVITE_TTL,
+            None => false,
+        }
+    }
+
+    async fn handle_invite_incoming(&self, conn: Connection) {
+        let remote = conn.remote_id();
+        let peer_str = remote.to_string();
+        let (mut send, mut recv) = match conn.accept_bi().await {
+            Ok(s) => s,
+            Err(e) => {
+                debug!("Invite accept_bi failed for {}: {}", remote.fmt_short(), e);
+                return;
+            }
+        };
+        let frame = match tokio::time::timeout(INVITE_TIMEOUT, read_json_frame(&mut recv)).await {
+            Ok(Ok(f)) => f,
+            Ok(Err(e)) => {
+                debug!("Invite read failed from {}: {}", remote.fmt_short(), e);
+                return;
+            }
+            Err(_) => {
+                debug!("Invite read timed out from {}", remote.fmt_short());
+                return;
+            }
+        };
+        let req: InviteJoinRequest = match serde_json::from_slice(&frame) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("Invalid invite request from {}: {}", remote.fmt_short(), e);
+                return;
+            }
+        };
+
+        let resp = self.process_invite_join(remote, peer_str, req).await;
+        if let Ok(bytes) = serde_json::to_vec(&resp) {
+            let _ = write_json_frame(&mut send, &bytes).await;
+        }
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+    }
+
+    async fn process_invite_join(
+        &self,
+        remote: EndpointId,
+        peer_str: String,
+        req: InviteJoinRequest,
+    ) -> InviteJoinResponse {
+        let error_resp = |msg: &str| InviteJoinResponse {
+            ok: false,
+            device_name: String::new(),
+            public_key: Vec::new(),
+            error: Some(msg.to_string()),
+        };
+
+        if !self.take_invite(&req.token) {
+            warn!("Rejected invite pairing with invalid/expired token from {}", remote.fmt_short());
+            return error_resp("INVITE_EXPIRED");
+        }
+        if req.public_key.len() != 32 {
+            return error_resp("Invalid public key length");
+        }
+
+        let state = crate::sync_core::state();
+        let (our_name, our_pubkey, our_privkey) = {
+            let id = state.device_identity.read().await;
+            let Some(ref identity) = *id else {
+                return error_resp("Host device identity not initialized");
+            };
+            let Some(ref privkey) = identity.private_key else {
+                return error_resp("Host private key unavailable");
+            };
+            (
+                identity.device_name.clone(),
+                identity.public_key.clone(),
+                privkey.clone(),
+            )
+        };
+
+        let shared_secret = match crate::security::derive_shared_secret(&our_privkey, &req.public_key)
+        {
+            Ok(s) => s,
+            Err(e) => {
+                error!("Invite ECDH failed for {}: {}", remote.fmt_short(), e);
+                return error_resp("Failed to derive shared secret");
+            }
+        };
+
+        let peer_name = if req.device_name.trim().is_empty() {
+            "Unknown Device".to_string()
+        } else {
+            req.device_name.trim().to_string()
+        };
+
+        let paired_peer = crate::storage::PairedPeer {
+            peer_id: peer_str.clone(),
+            device_name: peer_name.clone(),
+            shared_secret,
+            paired_at: Utc::now(),
+            last_seen: Some(Utc::now()),
+            last_known_addresses: Vec::new(),
+        };
+
+        {
+            let mut peers = state.paired_peers.write().await;
+            if let Some(existing) = peers.iter_mut().find(|p| p.peer_id == peer_str) {
+                *existing = paired_peer;
+            } else {
+                peers.push(paired_peer);
+            }
+        }
+        if let Err(e) = state.flush_paired_peers().await {
+            warn!("Failed to flush paired peers after invite join: {}", e);
+        }
+
+        self.trusted_peers.write().await.insert(remote);
+        {
+            let mut discovered = state.discovered_peers.write().await;
+            discovered.retain(|p| p.peer_id != peer_str);
+        }
+
+        let session_id = format!("invite-{}", hex::encode(&req.token[..4.min(req.token.len())]));
+        crate::sync_core::emit(
+            "pairing-complete",
+            serde_json::json!({
+                "sessionId": session_id,
+                "peerId": peer_str,
+                "deviceName": peer_name,
+            }),
+        );
+        crate::tray::refresh_tray_global();
+        crate::notify_online_peers_changed(state).await;
+        info!("Paired new device {} via invite code", remote.fmt_short());
+
+        InviteJoinResponse {
+            ok: true,
+            device_name: our_name,
+            public_key: our_pubkey,
+            error: None,
+        }
+    }
+
+    async fn join_invite(
+        &self,
+        host_id: EndpointId,
+        token: [u8; 16],
+        device_name: String,
+        public_key: Vec<u8>,
+    ) -> Result<InviteJoinResponse, String> {
+        let conn = tokio::time::timeout(INVITE_TIMEOUT, self.endpoint.connect(host_id, INVITE_ALPN))
+            .await
+            .map_err(|_| {
+                warn!("Invite connect to {} timed out", host_id.fmt_short());
+                "INVITE_TIMEOUT".to_string()
+            })?
+            .map_err(|e| {
+                warn!("Invite connect to {} failed: {}", host_id.fmt_short(), e);
+                "INVITE_UNREACHABLE".to_string()
+            })?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|e| {
+            warn!("Invite open_bi to {} failed: {}", host_id.fmt_short(), e);
+            "PAIR_CONNECTION_LOST".to_string()
+        })?;
+        let req = InviteJoinRequest {
+            token: token.to_vec(),
+            device_name,
+            public_key,
+        };
+        let bytes = serde_json::to_vec(&req).map_err(|e| {
+            warn!("Invite request serialize failed: {}", e);
+            "PAIR_CONNECTION_LOST".to_string()
+        })?;
+        write_json_frame(&mut send, &bytes).await.map_err(|e| {
+            warn!("Invite request write to {} failed: {}", host_id.fmt_short(), e);
+            "PAIR_CONNECTION_LOST".to_string()
+        })?;
+        let _ = send.finish();
+
+        let resp_bytes = tokio::time::timeout(INVITE_TIMEOUT, read_json_frame(&mut recv))
+            .await
+            .map_err(|_| {
+                warn!("Invite response from {} timed out", host_id.fmt_short());
+                "INVITE_TIMEOUT".to_string()
+            })?
+            .map_err(|e| {
+                warn!("Invite response read from {} failed: {}", host_id.fmt_short(), e);
+                "PAIR_CONNECTION_LOST".to_string()
+            })?;
+        conn.close(0u32.into(), b"paired");
+
+        let resp: InviteJoinResponse = serde_json::from_slice(&resp_bytes).map_err(|e| {
+            warn!("Invite response parse from {} failed: {}", host_id.fmt_short(), e);
+            "PAIR_CONNECTION_LOST".to_string()
+        })?;
+        if !resp.ok {
+            warn!(
+                "Invite rejected by {}: {:?}",
+                host_id.fmt_short(),
+                resp.error
+            );
+            return Err("INVITE_EXPIRED".to_string());
+        }
+        Ok(resp)
+    }
+
+    // ------------------------------------------------------------------ FILE_ALPN
+
+    async fn get_or_dial_file_conn(&self, peer: EndpointId) -> Result<Connection, String> {
+        let existing = self
+            .file_conns
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .filter(|c| c.close_reason().is_none())
+            .cloned();
+        if let Some(conn) = existing {
+            return Ok(conn);
+        }
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(peer, FILE_ALPN))
+            .await
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        self.file_conns.lock().unwrap().insert(peer, conn.clone());
+        Ok(conn)
+    }
+
+    async fn send_file_request(
+        &self,
+        peer: EndpointId,
+        request: FileRequest,
+    ) -> Result<FileResponse, String> {
+        if !self.is_trusted(&peer).await {
+            return Err("Peer is not paired".into());
+        }
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                self.file_conns.lock().unwrap().remove(&peer);
+            }
+            let conn = self.get_or_dial_file_conn(peer).await?;
+            match conn.open_bi().await {
+                Ok((mut send, mut recv)) => {
+                    write_file_request(&mut send, &request)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let _ = send.finish();
+                    return read_file_response(&mut recv)
+                        .await
+                        .map_err(|e| e.to_string());
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn handle_file_incoming(&self, conn: Connection) {
+        let remote = conn.remote_id();
+        if !self.is_trusted(&remote).await {
+            warn!("Rejected unpaired file connection from {}", remote.fmt_short());
+            conn.close(1u32.into(), b"not paired");
+            return;
+        }
+        let peer_str = remote.to_string();
+        loop {
+            let (mut send, mut recv) = match conn.accept_bi().await {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let peer_id = peer_str.clone();
+            tokio::spawn(async move {
+                let req = match read_file_request(&mut recv).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        debug!("Failed to read file request from {}: {}", peer_id, e);
+                        return;
+                    }
+                };
+                let res = crate::transfer::handle_inbound(peer_id.clone(), req).await;
+                if let Err(e) = write_file_response(&mut send, &res).await {
+                    debug!("Failed to write file response to {}: {}", peer_id, e);
+                }
+                let _ = send.finish();
+            });
+        }
+    }
+}
+
+pub struct NetworkManager {
+    inner: Inner,
+    router: Router,
+    command_rx: mpsc::Receiver<NetworkCommand>,
+    mdns_task: tokio::task::JoinHandle<()>,
+    consecutive_empty_reconnects: u32,
 }
 
 impl NetworkManager {
     pub async fn new(
         command_rx: mpsc::Receiver<NetworkCommand>,
         event_tx: mpsc::Sender<NetworkEvent>,
-        local_key: libp2p::identity::Keypair,
+        secret_key_bytes: [u8; 32],
         device_name: String,
+        lan_only: bool,
+        initial_trusted_peers: HashSet<EndpointId>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let local_peer_id = PeerId::from(local_key.public());
-        info!("Local peer ID: {}", local_peer_id);
-
-        let swarm = Self::build_swarm(&local_key, &device_name)?;
-
-        Ok(Self {
-            swarm,
-            command_rx,
-            event_tx,
-            discovered_peers: HashMap::new(),
-            connected_peers: HashMap::new(),
-            pending_responses: HashMap::new(),
-            ready_peers: HashMap::new(),
-            device_name,
-            local_key,
-            pending_file_requests: HashMap::new(),
-            inbound_file_replies: FuturesUnordered::new(),
-            pending_pairing_requests: HashMap::new(),
-            pending_device_names: HashMap::new(),
-        })
-    }
-
-    fn build_swarm(
-        local_key: &libp2p::identity::Keypair,
-        device_name: &str,
-    ) -> Result<Swarm<ClipperBehaviour>, Box<dyn std::error::Error + Send + Sync>> {
-        let local_peer_id = PeerId::from(local_key.public());
-        let swarm = libp2p::SwarmBuilder::with_existing_identity(local_key.clone())
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default(),
-                noise::Config::new,
-                yamux::Config::default,
-            )?
-            .with_behaviour(|_key| {
-                ClipperBehaviour::new(local_peer_id, local_key, device_name)
-                    .expect("Failed to create behaviour")
-            })?
-            .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(60)))
-            .build();
-        Ok(swarm)
-    }
-
-    /// Subscribe to the clipboard topic and listen on the fixed port.
-    fn start_listening(&mut self) -> Result<(), String> {
-        if let Err(e) = self.swarm.behaviour_mut().subscribe_clipboard() {
-            error!("Failed to subscribe to clipboard topic: {}", e);
-        }
-        // Use a fixed port (31773) so cached addresses remain valid across app restarts.
-        // This enables reliable reconnection when mDNS is slow or unavailable.
-        let listen_addr: Multiaddr = "/ip4/0.0.0.0/tcp/31773".parse().unwrap();
-        self.swarm
-            .listen_on(listen_addr)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    async fn refresh_network(&mut self) {
-        info!("Network changed: rebuilding swarm");
-        let new_swarm = match Self::build_swarm(&self.local_key, &self.device_name) {
-            Ok(swarm) => swarm,
-            Err(e) => {
-                error!("Failed to rebuild swarm: {}", e);
-                return;
-            }
+        let secret_key = SecretKey::from_bytes(&secret_key_bytes);
+        let memory = MemoryLookup::new();
+        let builder = if lan_only {
+            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
+        } else {
+            Endpoint::builder(presets::N0)
         };
-        // Dropping the old swarm closes its connections and frees the port.
-        self.swarm = new_swarm;
-        for peer_id in self.ready_peers.drain().map(|(p, _)| p).collect::<Vec<_>>() {
-            let _ = self
-                .event_tx
-                .send(NetworkEvent::PeerNotReady {
-                    peer_id: peer_id.to_string(),
-                })
-                .await;
+        let mut builder = builder
+            .dns_resolver(dns_resolver())
+            .secret_key(secret_key)
+            .address_lookup(memory.clone());
+        if let Some(ud) = truncate_user_data(&device_name) {
+            builder = builder.user_data_for_address_lookup(ud);
         }
-        for peer_id in self.connected_peers.drain().map(|(p, _)| p).collect::<Vec<_>>() {
-            let _ = self
-                .event_tx
-                .send(NetworkEvent::PeerDisconnected(peer_id.to_string()))
-                .await;
-        }
-        self.pending_responses.clear();
-        self.pending_file_requests.clear();
-        self.inbound_file_replies.clear();
-        self.pending_pairing_requests.clear();
-        self.pending_device_names.clear();
-        // Keep discovered_peers: their addresses are still the best guess for redialing.
-        if let Err(e) = self.start_listening() {
-            error!("Failed to listen after network change: {}", e);
-        }
-    }
+        let endpoint = builder.bind().await?;
+        let local_id = endpoint.id();
+        info!("Local endpoint ID: {} (lan_only={})", local_id, lan_only);
 
-    pub fn local_peer_id(&self) -> String {
-        self.swarm.local_peer_id().to_string()
-    }
-
-    pub async fn run(&mut self) {
-        if let Err(e) = self.start_listening() {
-            error!("Failed to start listening: {}", e);
-            let _ = self
-                .event_tx
-                .send(NetworkEvent::StatusChanged(NetworkStatus::Error(e)))
-                .await;
-            return;
-        }
-
-        let _ = self
-            .event_tx
-            .send(NetworkEvent::StatusChanged(NetworkStatus::Connecting))
-            .await;
-
-        loop {
-            tokio::select! {
-                // Handle swarm events
-                event = self.swarm.select_next_some() => {
-                    self.handle_swarm_event(event).await;
-                }
-
-                Some((channel, response)) = self.inbound_file_replies.next(), if !self.inbound_file_replies.is_empty() => {
-                    if self.swarm.behaviour_mut().file.send_response(channel, response).is_err() {
-                        debug!("File reply not sent: the connection closed");
-                    }
-                }
-
-                // Handle commands
-                Some(command) = self.command_rx.recv() => {
-                    if matches!(command, NetworkCommand::Shutdown) {
-                        info!("Network manager shutting down");
-                        return;
-                    }
-                    self.handle_command(command).await;
-                }
+        let mdns = MdnsAddressLookup::builder()
+            .service_name("clipper")
+            .build(local_id)?;
+        match endpoint.address_lookup() {
+            Ok(services) => {
+                services.add(mdns.clone());
+                info!("mDNS local discovery enabled (service=clipper)");
             }
+            Err(e) => warn!("Failed to register mDNS address lookup: {}", e),
         }
-    }
 
-    async fn handle_swarm_event(
-        &mut self,
-        event: SwarmEvent<super::behaviour::ClipperBehaviourEvent>,
-    ) {
-        match event {
-            SwarmEvent::NewListenAddr { address, .. } => {
-                info!("Listening on {}", address);
-                let _ = self
-                    .event_tx
-                    .send(NetworkEvent::StatusChanged(NetworkStatus::Connected))
-                    .await;
-            }
+        let inner = Inner {
+            endpoint: endpoint.clone(),
+            memory,
+            event_tx: event_tx.clone(),
+            trusted_peers: Arc::new(RwLock::new(initial_trusted_peers)),
+            active_peers: Arc::new(Mutex::new(HashMap::new())),
+            file_conns: Arc::new(Mutex::new(HashMap::new())),
+            pair_conns: Arc::new(Mutex::new(HashMap::new())),
+            pending_pair_replies: Arc::new(Mutex::new(HashMap::new())),
+            discovered_peers: Arc::new(RwLock::new(HashMap::new())),
+            invites: Arc::new(Mutex::new(HashMap::new())),
+            dialing: Arc::new(Mutex::new(HashSet::new())),
+            device_name: Arc::new(RwLock::new(device_name)),
+            next_conn: Arc::new(AtomicU64::new(1)),
+        };
 
-            SwarmEvent::Behaviour(super::behaviour::ClipperBehaviourEvent::Mdns(event)) => {
+        let router = Router::builder(endpoint)
+            .accept(SYNC_ALPN, SyncProto(inner.clone()))
+            .accept(PAIR_ALPN, PairProto(inner.clone()))
+            .accept(INVITE_ALPN, InviteProto(inner.clone()))
+            .accept(FILE_ALPN, FileProto(inner.clone()))
+            .spawn();
+
+        // Spawn passive mDNS discovery task
+        let mdns_inner = inner.clone();
+        let mdns_task = tokio::spawn(async move {
+            let mut stream = mdns.subscribe().await;
+            while let Some(event) = stream.next().await {
                 match event {
-                    mdns::Event::Discovered(peers) => {
-                        for (peer_id, addr) in peers {
-                            debug!("mDNS discovered: {} at {}", peer_id, addr);
-
-                            // Dial by PeerId - libp2p uses addresses from its address book (populated by mDNS)
-                            // This avoids the "Handshake failed: input error" that occurs when
-                            // dialing addresses with /p2p/ suffix directly
-                            if let Err(e) = self.swarm.dial(peer_id) {
-                                warn!("Failed to dial {}: {}", peer_id, e);
-                            }
-
-                            // Check if peer already exists (preserve device_name from Identify)
-                            if let Some(existing) = self.discovered_peers.get_mut(&peer_id) {
-                                // Update address if new, but preserve device_name
-                                let addr_str = addr.to_string();
-                                if !existing.addresses.contains(&addr_str) {
-                                    existing.addresses.push(addr_str);
-                                }
-                                existing.discovered_at = Utc::now();
-                                // Don't re-emit - no significant change (device_name preserved)
-                            } else {
-                                // New peer - create entry, using any cached name from Identify/DeviceAnnounce
-                                let device_name = self.pending_device_names.remove(&peer_id);
-                                let discovered = DiscoveredPeer {
-                                    peer_id: peer_id.to_string(),
-                                    device_name,
-                                    addresses: vec![addr.to_string()],
-                                    discovered_at: Utc::now(),
-                                    is_paired: false,
-                                };
-                                self.discovered_peers.insert(peer_id, discovered.clone());
-                                let _ = self
-                                    .event_tx
-                                    .send(NetworkEvent::PeerDiscovered(discovered))
-                                    .await;
-                            }
+                    DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                        let peer_id = endpoint_info.endpoint_id;
+                        if peer_id == local_id {
+                            continue;
                         }
-                    }
-                    mdns::Event::Expired(peers) => {
-                        for (peer_id, _) in peers {
-                            debug!("mDNS peer expired: {}", peer_id);
-                            self.discovered_peers.remove(&peer_id);
-                            self.pending_device_names.remove(&peer_id);
-                            let _ = self
-                                .event_tx
-                                .send(NetworkEvent::PeerLost(peer_id.to_string()))
-                                .await;
-                        }
-                    }
-                }
-            }
-
-            SwarmEvent::Behaviour(super::behaviour::ClipperBehaviourEvent::Gossipsub(
-                event,
-            )) => match event {
-                gossipsub::Event::Message { message, .. } => {
-                    match ProtocolMessage::from_bytes(&message.data) {
-                        Ok(ProtocolMessage::Clipboard(clipboard_msg)) => {
-                            debug!(
-                                "Received clipboard message from {}",
-                                clipboard_msg.origin_device_id
-                            );
-                            let _ = self
-                                .event_tx
-                                .send(NetworkEvent::ClipboardReceived(clipboard_msg))
-                                .await;
-                        }
-                        Ok(ProtocolMessage::DeviceAnnounce(announce_msg)) => {
-                            // Update discovered peer's device name when we receive an announcement
-                            debug!(
-                                "Received device announce from {}: {}",
-                                announce_msg.peer_id, announce_msg.device_name
-                            );
-
-                            // Always emit PeerNameUpdated so lib.rs can update both discovered
-                            // and paired peers
-                            let _ = self
-                                .event_tx
-                                .send(NetworkEvent::PeerNameUpdated {
-                                    peer_id: announce_msg.peer_id.clone(),
-                                    device_name: announce_msg.device_name.clone(),
-                                })
-                                .await;
-
-                            // Also update our local discovered_peers cache
-                            if let Ok(pid) = announce_msg.peer_id.parse::<PeerId>() {
-                                if let Some(discovered) = self.discovered_peers.get_mut(&pid) {
-                                    let old_name = discovered.device_name.clone();
-                                    discovered.device_name = Some(announce_msg.device_name.clone());
-
-                                    // Only emit PeerDiscovered if the name actually changed
-                                    if old_name != discovered.device_name {
-                                        debug!(
-                                            "Updated device name for peer {}: {:?} -> {:?}",
-                                            announce_msg.peer_id, old_name, discovered.device_name
-                                        );
-                                        // Re-emit PeerDiscovered so frontend gets the updated name
-                                        let _ = self
-                                            .event_tx
-                                            .send(NetworkEvent::PeerDiscovered(discovered.clone()))
-                                            .await;
-                                    }
-                                } else {
-                                    // mDNS hasn't created the entry yet — cache the name
-                                    debug!(
-                                        "Caching announced name for undiscovered peer {}: {}",
-                                        pid, announce_msg.device_name
-                                    );
-                                    self.pending_device_names
-                                        .insert(pid, announce_msg.device_name.clone());
-                                }
-                            }
-                        }
-                        Ok(msg) => {
-                            debug!("Received non-clipboard message via gossipsub: {:?}", msg);
-                        }
-                        Err(e) => {
-                            warn!("Failed to parse gossipsub message: {}", e);
-                        }
-                    }
-                }
-                gossipsub::Event::Subscribed { peer_id, topic } => {
-                    info!("Peer {} subscribed to topic {}", peer_id, topic);
-
-                    // Mark peer as ready when they subscribe to the clipboard topic
-                    // This is the protocol-specific trigger for "readiness"
-                    if topic.to_string().contains("clipboard") {
-                        self.ready_peers.insert(peer_id, Instant::now());
-
-                        // Emit protocol-agnostic "ready" event to AppState
-                        let _ = self
+                        mdns_inner.memory.add_endpoint_info(endpoint_info.clone());
+                        let device_name = endpoint_info
+                            .data
+                            .user_data()
+                            .map(|u| u.to_string())
+                            .filter(|s| !s.is_empty());
+                        let addresses: Vec<String> = endpoint_info
+                            .data
+                            .addrs()
+                            .map(|a| a.to_string())
+                            .collect();
+                        let discovered = DiscoveredPeer {
+                            peer_id: peer_id.to_string(),
+                            device_name,
+                            addresses,
+                            discovered_at: Utc::now(),
+                            is_paired: mdns_inner.is_trusted(&peer_id).await,
+                        };
+                        mdns_inner
+                            .discovered_peers
+                            .write()
+                            .await
+                            .insert(peer_id, discovered.clone());
+                        let _ = mdns_inner
                             .event_tx
-                            .send(NetworkEvent::PeerReady {
-                                peer_id: peer_id.to_string(),
-                            })
+                            .send(NetworkEvent::PeerDiscovered(discovered))
                             .await;
-                        debug!(
-                            "Peer {} is now ready ({} total ready)",
-                            peer_id,
-                            self.ready_peers.len()
-                        );
+                        if mdns_inner.is_trusted(&peer_id).await {
+                            mdns_inner.spawn_dial_sync(peer_id);
+                        }
                     }
-
-                    // Announce our device name now that the peer is subscribed
-                    // This ensures they receive our current name
-                    let local_peer_id = self.swarm.local_peer_id().to_string();
-                    let announce_msg = DeviceAnnounceMessage {
-                        peer_id: local_peer_id,
-                        device_name: self.device_name.clone(),
-                        timestamp: Utc::now(),
-                    };
-                    let protocol_msg = ProtocolMessage::DeviceAnnounce(announce_msg);
-                    if let Err(e) = self.swarm.behaviour_mut().publish_clipboard(&protocol_msg) {
-                        debug!(
-                            "Failed to announce device name after peer subscribed: {}",
-                            e
-                        );
-                    }
-                }
-                gossipsub::Event::Unsubscribed { peer_id, topic } => {
-                    info!("Peer {} unsubscribed from topic {}", peer_id, topic);
-
-                    // Mark peer as not ready when they unsubscribe from clipboard topic
-                    if topic.to_string().contains("clipboard") {
-                        self.ready_peers.remove(&peer_id);
-
-                        // Emit protocol-agnostic "not ready" event to AppState
-                        let _ = self
+                    DiscoveryEvent::Expired { endpoint_id } => {
+                        if endpoint_id == local_id {
+                            continue;
+                        }
+                        mdns_inner.discovered_peers.write().await.remove(&endpoint_id);
+                        let _ = mdns_inner
                             .event_tx
-                            .send(NetworkEvent::PeerNotReady {
-                                peer_id: peer_id.to_string(),
-                            })
+                            .send(NetworkEvent::PeerLost(endpoint_id.to_string()))
                             .await;
-                        debug!(
-                            "Peer {} is no longer ready ({} remaining)",
-                            peer_id,
-                            self.ready_peers.len()
-                        );
-                    }
-                }
-                gossipsub::Event::GossipsubNotSupported { peer_id } => {
-                    warn!("Peer {} does not support gossipsub", peer_id);
-                }
-                gossipsub::Event::SlowPeer { peer_id, .. } => {
-                    warn!("Peer {} is slow", peer_id);
-                }
-            },
-
-            SwarmEvent::Behaviour(
-                super::behaviour::ClipperBehaviourEvent::RequestResponse(event),
-            ) => {
-                match event {
-                    request_response::Event::Message {
-                        peer,
-                        connection_id: _connection_id,
-                        message,
-                    } => {
-                        match message {
-                            request_response::Message::Request {
-                                request, channel, ..
-                            } => {
-                                debug!("Received pairing message from {}", peer);
-
-                                // Parse the message
-                                if let Ok(protocol_msg) =
-                                    ProtocolMessage::from_bytes(&request.message)
-                                {
-                                    match protocol_msg {
-                                        ProtocolMessage::Pairing(PairingMessage::Request(req)) => {
-                                            // Store channel for later response (remove any existing to prevent accumulation)
-                                            self.pending_responses.remove(&peer);
-                                            self.pending_responses.insert(peer, channel);
-
-                                            // Use the session_id from the initiator's request
-                                            let session_id = req.session_id.clone();
-                                            let _ = self
-                                                .event_tx
-                                                .send(NetworkEvent::PairingRequestReceived {
-                                                    session_id,
-                                                    peer_id: peer.to_string(),
-                                                    request: req,
-                                                })
-                                                .await;
-                                        }
-                                        ProtocolMessage::Pairing(PairingMessage::Confirm(
-                                            confirm,
-                                        )) => {
-                                            // Initiator sent confirmation after PIN verification
-                                            // We (responder) need to complete pairing and send back acknowledgment
-                                            debug!("Received pairing confirm from initiator: success={}", confirm.success);
-
-                                            let initiator_device_name = confirm
-                                                .device_name
-                                                .clone()
-                                                .unwrap_or_else(|| "Unknown Device".to_string());
-
-                                            if confirm.success {
-                                                // Send success acknowledgment back
-                                                let ack = super::protocol::PairingConfirm {
-                                                    session_id: confirm.session_id.clone(),
-                                                    success: true,
-                                                    error: None,
-                                                    device_name: None, // Not needed in ack
-                                                };
-                                                let ack_msg = ProtocolMessage::Pairing(
-                                                    PairingMessage::Confirm(ack),
-                                                );
-                                                if let Ok(message) = ack_msg.to_bytes() {
-                                                    let response = ReqPairingResponse { message };
-                                                    let _ = self
-                                                        .swarm
-                                                        .behaviour_mut()
-                                                        .request_response
-                                                        .send_response(channel, response);
-                                                }
-
-                                                // Emit pairing complete event for responder
-                                                let _ = self
-                                                    .event_tx
-                                                    .send(NetworkEvent::PairingComplete {
-                                                        session_id: confirm.session_id,
-                                                        peer_id: peer.to_string(),
-                                                        device_name: initiator_device_name,
-                                                    })
-                                                    .await;
-                                            } else {
-                                                // Send failure acknowledgment
-                                                let ack = super::protocol::PairingConfirm {
-                                                    session_id: confirm.session_id.clone(),
-                                                    success: false,
-                                                    error: confirm.error.clone(),
-                                                    device_name: None,
-                                                };
-                                                let ack_msg = ProtocolMessage::Pairing(
-                                                    PairingMessage::Confirm(ack),
-                                                );
-                                                if let Ok(message) = ack_msg.to_bytes() {
-                                                    let response = ReqPairingResponse { message };
-                                                    let _ = self
-                                                        .swarm
-                                                        .behaviour_mut()
-                                                        .request_response
-                                                        .send_response(channel, response);
-                                                }
-
-                                                let _ = self
-                                                    .event_tx
-                                                    .send(NetworkEvent::PairingFailed {
-                                                        session_id: confirm.session_id,
-                                                        error: confirm.error.unwrap_or_else(|| {
-                                                            "Pairing cancelled".to_string()
-                                                        }),
-                                                    })
-                                                    .await;
-                                            }
-                                        }
-                                        // Sync protocol handlers
-                                        ProtocolMessage::Sync(sync_msg) => {
-                                            match sync_msg {
-                                                super::protocol::SyncMessage::Request {
-                                                    peer_id: _claimed_peer_id,
-                                                } => {
-                                                    // NOTE: Security check (is_peer_paired) is done in lib.rs
-                                                    debug!("Received SyncRequest from {}", peer);
-
-                                                    // Store channel for response
-                                                    self.pending_responses.remove(&peer);
-                                                    self.pending_responses.insert(peer, channel);
-
-                                                    // Emit dedicated sync request event
-                                                    let _ = self
-                                                        .event_tx
-                                                        .send(NetworkEvent::SyncRequestReceived {
-                                                            peer_id: peer.to_string(),
-                                                        })
-                                                        .await;
-                                                }
-                                                super::protocol::SyncMessage::ContentRequest {
-                                                    hash,
-                                                } => {
-                                                    debug!(
-                                                        "Received ContentRequest from {} for hash {}",
-                                                        peer,
-                                                        &hash[..8.min(hash.len())]
-                                                    );
-
-                                                    // Store channel for response
-                                                    self.pending_responses.remove(&peer);
-                                                    self.pending_responses.insert(peer, channel);
-
-                                                    // Emit dedicated content request event
-                                                    let _ = self
-                                                        .event_tx
-                                                        .send(NetworkEvent::SyncContentRequestReceived {
-                                                            peer_id: peer.to_string(),
-                                                            hash,
-                                                        })
-                                                        .await;
-                                                }
-                                                _ => {
-                                                    debug!("Received unexpected sync message type as request: {:?}", sync_msg);
-                                                }
-                                            }
-                                        }
-                                        _ => {
-                                            debug!("Received unexpected protocol message type as request");
-                                        }
-                                    }
-                                }
-                            }
-                            request_response::Message::Response {
-                                request_id,
-                                response,
-                                ..
-                            } => {
-                                self.pending_pairing_requests.remove(&request_id);
-                                debug!("Received response from {}", peer);
-
-                                // Parse the protocol message
-                                if let Ok(protocol_msg) =
-                                    ProtocolMessage::from_bytes(&response.message)
-                                {
-                                    match protocol_msg {
-                                        // Handle pairing responses
-                                        ProtocolMessage::Pairing(pairing_msg) => {
-                                            match pairing_msg {
-                                                PairingMessage::Challenge(challenge) => {
-                                                    let _ = self
-                                                        .event_tx
-                                                        .send(NetworkEvent::PairingPinReady {
-                                                            session_id: challenge.session_id,
-                                                            pin: challenge.pin,
-                                                            peer_device_name: challenge.device_name,
-                                                            peer_public_key: challenge.public_key,
-                                                        })
-                                                        .await;
-                                                }
-                                                PairingMessage::Confirm(confirm) => {
-                                                    if confirm.success {
-                                                        let _ = self
-                                                            .event_tx
-                                                            .send(NetworkEvent::PairingComplete {
-                                                                session_id: confirm.session_id,
-                                                                peer_id: peer.to_string(),
-                                                                device_name: "Unknown".to_string(),
-                                                            })
-                                                            .await;
-                                                    } else {
-                                                        let _ = self
-                                                            .event_tx
-                                                            .send(NetworkEvent::PairingFailed {
-                                                                session_id: confirm.session_id,
-                                                                error: confirm
-                                                                    .error
-                                                                    .unwrap_or_else(|| {
-                                                                        "Unknown error".to_string()
-                                                                    }),
-                                                            })
-                                                            .await;
-                                                    }
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-
-                                        // Handle sync responses
-                                        ProtocolMessage::Sync(sync_msg) => {
-                                            match sync_msg {
-                                                super::protocol::SyncMessage::HashListResponse { hashes } => {
-                                                    // We received the list of hashes from a peer
-                                                    debug!(
-                                                        "Received HashListResponse from {} with {} hashes",
-                                                        peer,
-                                                        hashes.len()
-                                                    );
-                                                    let _ = self
-                                                        .event_tx
-                                                        .send(NetworkEvent::SyncHashListReceived {
-                                                            peer_id: peer.to_string(),
-                                                            hashes,
-                                                        })
-                                                        .await;
-                                                }
-                                                super::protocol::SyncMessage::ContentResponse { message } => {
-                                                    // We received the full content for a hash we requested
-                                                    debug!(
-                                                        "Received ContentResponse from {} for hash {}",
-                                                        peer,
-                                                        &message.content_hash[..8.min(message.content_hash.len())]
-                                                    );
-                                                    let _ = self
-                                                        .event_tx
-                                                        .send(NetworkEvent::SyncContentReceived {
-                                                            peer_id: peer.to_string(),
-                                                            message,
-                                                        })
-                                                        .await;
-                                                }
-                                                _ => {
-                                                    debug!("Received unexpected sync message type as response: {:?}", sync_msg);
-                                                }
-                                            }
-                                        }
-
-                                        _ => {
-                                            debug!("Received unexpected protocol message type as response");
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    request_response::Event::OutboundFailure {
-                        peer,
-                        request_id,
-                        error,
-                        ..
-                    } => {
-                        warn!("Outbound request to {} failed: {}", peer, error);
-                        if let Some(peer_id) = self.pending_pairing_requests.remove(&request_id) {
-                            let _ = self
-                                .event_tx
-                                .send(NetworkEvent::OutboundPairingFailed {
-                                    peer_id,
-                                    error: format!("Failed to reach device: {}", error),
-                                })
-                                .await;
-                        }
-                    }
-                    request_response::Event::InboundFailure { peer, error, .. } => {
-                        warn!("Inbound request from {} failed: {}", peer, error);
                     }
                     _ => {}
                 }
             }
+        });
 
-            SwarmEvent::Behaviour(super::behaviour::ClipperBehaviourEvent::Identify(
-                identify::Event::Received { peer_id, info, .. },
-            )) => {
-                debug!("Identified peer {}: {}", peer_id, info.agent_version);
+        Ok(Self {
+            inner,
+            router,
+            command_rx,
+            mdns_task,
+            consecutive_empty_reconnects: 0,
+        })
+    }
 
-                // Parse device name from agent_version
-                // Format: "clipper/<version>/<device_name>"
-                let device_name = if info.agent_version.starts_with("clipper/") {
-                    // Split by '/' and take everything after the second '/'
-                    let parts: Vec<&str> = info.agent_version.splitn(3, '/').collect();
-                    if parts.len() >= 3 {
-                        Some(parts[2].to_string())
-                    } else {
-                        // Fallback to agent_version if format is unexpected
-                        Some(info.agent_version.clone())
-                    }
-                } else {
-                    // Not a clipper peer, use agent_version as-is
-                    Some(info.agent_version.clone())
-                };
+    pub fn local_peer_id(&self) -> String {
+        self.inner.endpoint.id().to_string()
+    }
 
-                // Update device name from identify info and emit update event
-                if let Some(discovered) = self.discovered_peers.get_mut(&peer_id) {
-                    let old_name = discovered.device_name.clone();
-                    discovered.device_name = device_name;
+    pub async fn run(&mut self) {
+        let _ = self
+            .inner
+            .event_tx
+            .send(NetworkEvent::StatusChanged(NetworkStatus::Connected))
+            .await;
 
-                    // Only emit update if the name actually changed
-                    if old_name != discovered.device_name {
-                        debug!(
-                            "Updated device name for peer {}: {:?} -> {:?}",
-                            peer_id, old_name, discovered.device_name
-                        );
-                        // Re-emit PeerDiscovered so frontend gets the updated name
-                        let _ = self
-                            .event_tx
-                            .send(NetworkEvent::PeerDiscovered(discovered.clone()))
-                            .await;
-                    }
-                } else if let Some(name) = device_name {
-                    // mDNS hasn't created the entry yet — cache the name for later
-                    debug!(
-                        "Caching device name for undiscovered peer {}: {}",
-                        peer_id, name
-                    );
-                    self.pending_device_names.insert(peer_id, name);
-                }
-            }
-
-            SwarmEvent::Behaviour(super::behaviour::ClipperBehaviourEvent::File(event)) => {
-                match event {
-                    request_response::Event::Message { peer, message, .. } => match message {
-                        request_response::Message::Request {
-                            request, channel, ..
-                        } => {
-                            let peer_id = peer.to_string();
-                            self.inbound_file_replies.push(Box::pin(async move {
-                                let response = crate::transfer::handle_inbound(peer_id, request).await;
-                                (channel, response)
-                            }));
-                        }
-                        request_response::Message::Response {
-                            request_id,
-                            response,
-                        } => {
-                            if let Some(reply) = self.pending_file_requests.remove(&request_id) {
-                                let _ = reply.send(Ok(response));
-                            }
-                        }
-                    },
-                    request_response::Event::OutboundFailure {
-                        peer,
-                        request_id,
-                        error,
-                        ..
-                    } => {
-                        debug!("File request to {} failed: {}", peer, error);
-                        if let Some(reply) = self.pending_file_requests.remove(&request_id) {
-                            let _ = reply.send(Err(error.to_string()));
-                        }
-                    }
-                    request_response::Event::InboundFailure { peer, error, .. } => {
-                        debug!("Inbound file request from {} failed: {}", peer, error);
-                    }
-                    request_response::Event::ResponseSent { .. } => {}
-                }
-            }
-
-            SwarmEvent::Behaviour(super::behaviour::ClipperBehaviourEvent::Ping(
-                libp2p::ping::Event {
-                    peer,
-                    connection,
-                    result,
-                },
-            )) => match result {
-                Ok(_) | Err(libp2p::ping::Failure::Unsupported) => {}
-                Err(e) => {
-                    warn!("Ping to {} failed ({}), closing connection", peer, e);
-                    self.swarm.close_connection(connection);
-                }
-            },
-
-            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
-                debug!("Connection established with {}", peer_id);
-
-                // Add peer to gossipsub mesh explicitly to ensure immediate message delivery
-                // This is critical for reconnecting peers after restart
-                self.swarm
-                    .behaviour_mut()
-                    .gossipsub
-                    .add_explicit_peer(&peer_id);
-                debug!("Added {} to gossipsub explicit peers", peer_id);
-
-                let connected = ConnectedPeer {
-                    peer_id: peer_id.to_string(),
-                    device_name: self
-                        .discovered_peers
-                        .get(&peer_id)
-                        .and_then(|p| p.device_name.clone())
-                        .unwrap_or_else(|| "Unknown".to_string()),
-                    connected_at: Utc::now(),
-                };
-                self.connected_peers.insert(peer_id, connected.clone());
-                let _ = self
-                    .event_tx
-                    .send(NetworkEvent::PeerConnected(connected))
-                    .await;
-
-                // Device name announcement is now done in gossipsub::Event::Subscribed
-                // This ensures the peer has subscribed to the topic before we try to announce
-            }
-
-            SwarmEvent::ConnectionClosed {
-                peer_id,
-                num_established,
-                ..
-            } => {
-                debug!(
-                    "Connection closed with {} ({} still open)",
-                    peer_id, num_established
-                );
-                if num_established > 0 {
-                    return;
-                }
-
-                // Remove peer from gossipsub explicit peers
-                self.swarm
-                    .behaviour_mut()
-                    .gossipsub
-                    .remove_explicit_peer(&peer_id);
-                debug!("Removed {} from gossipsub explicit peers", peer_id);
-
-                // Peer is no longer ready when disconnected
-                if self.ready_peers.remove(&peer_id).is_some() {
-                    let _ = self
-                        .event_tx
-                        .send(NetworkEvent::PeerNotReady {
-                            peer_id: peer_id.to_string(),
-                        })
-                        .await;
-                    debug!(
-                        "Peer {} no longer ready (disconnected), {} remaining",
-                        peer_id,
-                        self.ready_peers.len()
-                    );
-                }
-
-                self.connected_peers.remove(&peer_id);
-                self.pending_device_names.remove(&peer_id);
-                let _ = self
-                    .event_tx
-                    .send(NetworkEvent::PeerDisconnected(peer_id.to_string()))
-                    .await;
-            }
-
-            SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
-                // Just log the error - mDNS will rediscover peers when they become available
-                warn!("Outgoing connection error to {:?}: {}", peer_id, error);
-            }
-
-            SwarmEvent::IncomingConnectionError { error, .. } => {
-                warn!("Incoming connection error: {}", error);
-            }
-
-            SwarmEvent::Dialing { peer_id, .. } => {
-                info!("Dialing peer: {:?}", peer_id);
-            }
-
-            _ => {}
+        // Kick off initial dials to all already-paired peers
+        let trusted: Vec<EndpointId> = self
+            .inner
+            .trusted_peers
+            .read()
+            .await
+            .iter()
+            .copied()
+            .collect();
+        for peer in trusted {
+            self.inner.spawn_dial_sync(peer);
         }
+
+        while let Some(command) = self.command_rx.recv().await {
+            if matches!(command, NetworkCommand::Shutdown) {
+                info!("Network manager shutting down");
+                self.mdns_task.abort();
+                if let Err(e) = self.router.shutdown().await {
+                    warn!("Error shutting down iroh router: {}", e);
+                }
+                return;
+            }
+            self.handle_command(command).await;
+        }
+
+        self.mdns_task.abort();
+        let _ = self.router.shutdown().await;
     }
 
     async fn handle_command(&mut self, command: NetworkCommand) {
         match command {
-            NetworkCommand::BroadcastClipboard { message } => {
-                let protocol_msg = ProtocolMessage::Clipboard(message.clone());
-                match self.swarm.behaviour_mut().publish_clipboard(&protocol_msg) {
-                    Ok(_) => {
-                        debug!("Broadcast clipboard message: {}", message.id);
-                        let _ = self
-                            .event_tx
-                            .send(NetworkEvent::ClipboardSent {
-                                id: message.id,
-                                peer_count: self.connected_peers.len(),
-                            })
-                            .await;
+            NetworkCommand::StartListening | NetworkCommand::StopListening => {
+                debug!("Ignoring StartListening/StopListening on iroh endpoint");
+            }
+            NetworkCommand::Shutdown => {}
+
+            NetworkCommand::SendClipboard { peer_id, message } => {
+                let sent = match EndpointId::from_str(&peer_id) {
+                    Ok(peer) => {
+                        let sent = self
+                            .inner
+                            .send_to_peer(&peer, ProtocolMessage::Clipboard(message.clone()));
+                        if !sent && self.inner.is_trusted(&peer).await {
+                            self.inner.spawn_dial_sync(peer);
+                        }
+                        sent
                     }
-                    Err(e) => {
-                        warn!("Failed to broadcast clipboard: {}", e);
-                        let _ = self
-                            .event_tx
-                            .send(NetworkEvent::ClipboardSendFailed {
-                                id: message.id,
-                                reason: e.to_string(),
-                            })
-                            .await;
+                    Err(_) => {
+                        warn!("SendClipboard called with invalid peer_id: {}", peer_id);
+                        false
                     }
-                }
+                };
+                let _ = self
+                    .inner
+                    .event_tx
+                    .send(NetworkEvent::ClipboardSent {
+                        id: message.id,
+                        peer_count: usize::from(sent),
+                    })
+                    .await;
             }
 
             NetworkCommand::SendPairingRequest { peer_id, message } => {
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    let request = ReqPairingRequest { message };
-                    let request_id = self
-                        .swarm
-                        .behaviour_mut()
-                        .request_response
-                        .send_request(&peer, request);
-                    self.pending_pairing_requests
-                        .insert(request_id, peer_id.clone());
-                    debug!(
-                        "Sent pairing request to {} (request_id: {:?})",
-                        peer_id, request_id
-                    );
-                }
+                let Ok(peer) = EndpointId::from_str(&peer_id) else {
+                    let _ = self
+                        .inner
+                        .event_tx
+                        .send(NetworkEvent::OutboundPairingFailed {
+                            peer_id,
+                            error: "PAIR_UNREACHABLE".to_string(),
+                        })
+                        .await;
+                    return;
+                };
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let mut streams = None;
+                    for attempt in 0..2 {
+                        if attempt == 1 {
+                            inner.pair_conns.lock().unwrap().remove(&peer);
+                        }
+                        let conn = match inner.get_or_dial_pair_conn(peer).await {
+                            Ok(c) => c,
+                            Err(code) => {
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::OutboundPairingFailed {
+                                        peer_id,
+                                        error: code,
+                                    })
+                                    .await;
+                                return;
+                            }
+                        };
+                        match conn.open_bi().await {
+                            Ok(s) => {
+                                streams = Some(s);
+                                break;
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Pair open_bi to {} failed (attempt {}): {}",
+                                    peer.fmt_short(),
+                                    attempt + 1,
+                                    e
+                                );
+                            }
+                        }
+                    }
+                    let Some((mut send, mut recv)) = streams else {
+                        inner.pair_conns.lock().unwrap().remove(&peer);
+                        let _ = inner
+                            .event_tx
+                            .send(NetworkEvent::OutboundPairingFailed {
+                                peer_id,
+                                error: "PAIR_CONNECTION_LOST".to_string(),
+                            })
+                            .await;
+                        return;
+                    };
+                    if let Err(e) = write_json_frame(&mut send, &message).await {
+                        warn!(
+                            "Pair request write to {} failed: {}",
+                            peer.fmt_short(),
+                            e
+                        );
+                        let _ = inner
+                            .event_tx
+                            .send(NetworkEvent::OutboundPairingFailed {
+                                peer_id,
+                                error: "PAIR_CONNECTION_LOST".to_string(),
+                            })
+                            .await;
+                        return;
+                    }
+                    let _ = send.finish();
+
+                    let resp_bytes =
+                        match tokio::time::timeout(PAIR_REPLY_TIMEOUT, read_json_frame(&mut recv))
+                            .await
+                        {
+                            Ok(Ok(b)) => b,
+                            Ok(Err(e)) => {
+                                warn!(
+                                    "Pair response read from {} failed: {}",
+                                    peer.fmt_short(),
+                                    e
+                                );
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::OutboundPairingFailed {
+                                        peer_id,
+                                        error: "PAIR_CONNECTION_LOST".to_string(),
+                                    })
+                                    .await;
+                                return;
+                            }
+                            Err(_) => {
+                                warn!("Pair response from {} timed out", peer.fmt_short());
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::OutboundPairingFailed {
+                                        peer_id,
+                                        error: "PAIR_TIMEOUT".to_string(),
+                                    })
+                                    .await;
+                                return;
+                            }
+                        };
+
+                    if let Ok(ProtocolMessage::Pairing(pairing_msg)) =
+                        ProtocolMessage::from_bytes(&resp_bytes)
+                    {
+                        match pairing_msg {
+                            PairingMessage::Challenge(challenge) => {
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::PairingPinReady {
+                                        session_id: challenge.session_id,
+                                        pin: challenge.pin,
+                                        peer_device_name: challenge.device_name,
+                                        peer_public_key: challenge.public_key,
+                                    })
+                                    .await;
+                            }
+                            PairingMessage::Confirm(confirm) if !confirm.success => {
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::PairingFailed {
+                                        session_id: confirm.session_id,
+                                        error: confirm
+                                            .error
+                                            .unwrap_or_else(|| "PAIR_REJECTED".to_string()),
+                                    })
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
             }
 
             NetworkCommand::SendPairingChallenge {
@@ -1019,33 +1561,19 @@ impl NetworkManager {
                 device_name,
                 public_key,
             } => {
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    if let Some(channel) = self.pending_responses.remove(&peer) {
-                        let challenge = super::protocol::PairingChallenge {
-                            session_id: session_id.clone(),
-                            pin,
-                            device_name,
-                            public_key,
-                        };
-                        let protocol_msg =
-                            ProtocolMessage::Pairing(PairingMessage::Challenge(challenge));
-                        if let Ok(message) = protocol_msg.to_bytes() {
-                            let response = ReqPairingResponse { message };
-                            if self
-                                .swarm
-                                .behaviour_mut()
-                                .request_response
-                                .send_response(channel, response)
-                                .is_ok()
-                            {
-                                debug!("Sent pairing challenge to {}", peer_id);
-                            } else {
-                                warn!("Failed to send pairing challenge to {}", peer_id);
-                            }
-                        }
-                    } else {
-                        warn!("No pending response channel for peer {}", peer_id);
-                    }
+                if let Some((_, tx)) = self.inner.pending_pair_replies.lock().unwrap().remove(&session_id)
+                {
+                    let challenge = super::protocol::PairingChallenge {
+                        session_id,
+                        pin,
+                        device_name,
+                        public_key,
+                    };
+                    let _ = tx.send(ProtocolMessage::Pairing(PairingMessage::Challenge(
+                        challenge,
+                    )));
+                } else {
+                    warn!("No pending pairing stream for session {} (peer {})", session_id, peer_id);
                 }
             }
 
@@ -1053,25 +1581,40 @@ impl NetworkManager {
                 peer_id,
                 session_id,
             } => {
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    if let Some(channel) = self.pending_responses.remove(&peer) {
-                        let confirm = super::protocol::PairingConfirm {
-                            session_id,
-                            success: false,
-                            error: Some("Pairing rejected by user".to_string()),
-                            device_name: None,
-                        };
-                        let protocol_msg =
-                            ProtocolMessage::Pairing(PairingMessage::Confirm(confirm));
-                        if let Ok(message) = protocol_msg.to_bytes() {
-                            let response = ReqPairingResponse { message };
-                            let _ = self
-                                .swarm
-                                .behaviour_mut()
-                                .request_response
-                                .send_response(channel, response);
-                            debug!("Sent pairing rejection to {}", peer_id);
-                        }
+                if let Some((_, tx)) = self.inner.pending_pair_replies.lock().unwrap().remove(&session_id)
+                {
+                    let confirm = PairingConfirm {
+                        session_id,
+                        success: false,
+                        error: Some("PAIR_REJECTED".to_string()),
+                        device_name: None,
+                    };
+                    let _ = tx.send(ProtocolMessage::Pairing(PairingMessage::Confirm(confirm)));
+                } else {
+                    warn!(
+                        "No pending pairing stream to reject for session {} (peer {})",
+                        session_id, peer_id
+                    );
+                }
+            }
+
+            NetworkCommand::CancelPairing {
+                peer_id,
+                session_id,
+            } => {
+                if let Some((_, tx)) = self.inner.pending_pair_replies.lock().unwrap().remove(&session_id)
+                {
+                    let confirm = PairingConfirm {
+                        session_id,
+                        success: false,
+                        error: Some("PAIR_CANCELLED".to_string()),
+                        device_name: None,
+                    };
+                    let _ = tx.send(ProtocolMessage::Pairing(PairingMessage::Confirm(confirm)));
+                }
+                if let Ok(peer) = EndpointId::from_str(&peer_id) {
+                    if let Some(conn) = self.inner.pair_conns.lock().unwrap().remove(&peer) {
+                        conn.close(0u32.into(), b"cancelled");
                     }
                 }
             }
@@ -1082,280 +1625,314 @@ impl NetworkManager {
                 success,
                 device_name,
             } => {
-                // This is sent as a NEW request from initiator to responder after PIN confirmation
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    let confirm = super::protocol::PairingConfirm {
-                        session_id,
+                let Ok(peer) = EndpointId::from_str(&peer_id) else {
+                    let _ = self
+                        .inner
+                        .event_tx
+                        .send(NetworkEvent::PairingFailed {
+                            session_id,
+                            error: "PAIR_UNREACHABLE".to_string(),
+                        })
+                        .await;
+                    return;
+                };
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let confirm = PairingConfirm {
+                        session_id: session_id.clone(),
                         success,
                         error: None,
                         device_name: Some(device_name),
                     };
-                    let protocol_msg = ProtocolMessage::Pairing(PairingMessage::Confirm(confirm));
-                    if let Ok(message) = protocol_msg.to_bytes() {
-                        let request = ReqPairingRequest { message };
-                        let request_id = self
-                            .swarm
-                            .behaviour_mut()
-                            .request_response
-                            .send_request(&peer, request);
-                        self.pending_pairing_requests
-                            .insert(request_id, peer_id.clone());
-                        debug!("Sent pairing confirm to {}", peer_id);
-                    }
-                }
-            }
-
-            NetworkCommand::GetPeers => {
-                // Re-emit current discovered peers and dial any that aren't connected
-                let connected: std::collections::HashSet<PeerId> =
-                    self.swarm.connected_peers().cloned().collect();
-
-                for peer in self.discovered_peers.values() {
-                    let _ = self
-                        .event_tx
-                        .send(NetworkEvent::PeerDiscovered(peer.clone()))
-                        .await;
-
-                    // Dial unconnected discovered peers to trigger Identify for name resolution
-                    if let Ok(peer_id) = peer.peer_id.parse::<PeerId>() {
-                        if !connected.contains(&peer_id) {
-                            if let Err(e) = self.swarm.dial(peer_id) {
-                                warn!("GetPeers: failed to dial {}: {}", peer.peer_id, e);
+                    let Ok(bytes) =
+                        ProtocolMessage::Pairing(PairingMessage::Confirm(confirm)).to_bytes()
+                    else {
+                        return;
+                    };
+                    let mut streams = None;
+                    for attempt in 0..2 {
+                        if attempt == 1 {
+                            inner.pair_conns.lock().unwrap().remove(&peer);
+                        }
+                        let conn = match inner.get_or_dial_pair_conn(peer).await {
+                            Ok(c) => c,
+                            Err(code) => {
+                                let _ = inner
+                                    .event_tx
+                                    .send(NetworkEvent::PairingFailed {
+                                        session_id,
+                                        error: code,
+                                    })
+                                    .await;
+                                return;
+                            }
+                        };
+                        match conn.open_bi().await {
+                            Ok(s) => {
+                                streams = Some(s);
+                                break;
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Pair confirm open_bi to {} failed (attempt {}): {}",
+                                    peer.fmt_short(),
+                                    attempt + 1,
+                                    e
+                                );
                             }
                         }
                     }
+                    let Some((mut send, mut recv)) = streams else {
+                        inner.pair_conns.lock().unwrap().remove(&peer);
+                        let _ = inner
+                            .event_tx
+                            .send(NetworkEvent::PairingFailed {
+                                session_id,
+                                error: "PAIR_CONNECTION_LOST".to_string(),
+                            })
+                            .await;
+                        return;
+                    };
+                    if let Err(e) = write_json_frame(&mut send, &bytes).await {
+                        warn!(
+                            "Pair confirm write to {} failed: {}",
+                            peer.fmt_short(),
+                            e
+                        );
+                        let _ = inner
+                            .event_tx
+                            .send(NetworkEvent::PairingFailed {
+                                session_id,
+                                error: "PAIR_CONNECTION_LOST".to_string(),
+                            })
+                            .await;
+                        return;
+                    }
+                    let _ = send.finish();
+
+                    match tokio::time::timeout(DIAL_TIMEOUT, read_json_frame(&mut recv)).await {
+                        Ok(Ok(resp_bytes)) => {
+                            if let Ok(ProtocolMessage::Pairing(PairingMessage::Confirm(ack))) =
+                                ProtocolMessage::from_bytes(&resp_bytes)
+                            {
+                                if ack.success {
+                                    let _ = inner
+                                        .event_tx
+                                        .send(NetworkEvent::PairingComplete {
+                                            session_id: ack.session_id,
+                                            peer_id,
+                                            device_name: "Unknown".to_string(),
+                                        })
+                                        .await;
+                                } else {
+                                    let _ = inner
+                                        .event_tx
+                                        .send(NetworkEvent::PairingFailed {
+                                            session_id: ack.session_id,
+                                            error: ack
+                                                .error
+                                                .unwrap_or_else(|| "PAIR_REJECTED".to_string()),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            warn!(
+                                "Pair confirm ack read from {} failed: {}",
+                                peer.fmt_short(),
+                                e
+                            );
+                            let _ = inner
+                                .event_tx
+                                .send(NetworkEvent::PairingFailed {
+                                    session_id,
+                                    error: "PAIR_CONNECTION_LOST".to_string(),
+                                })
+                                .await;
+                        }
+                        Err(_) => {
+                            warn!("Pair confirm ack from {} timed out", peer.fmt_short());
+                            let _ = inner
+                                .event_tx
+                                .send(NetworkEvent::PairingFailed {
+                                    session_id,
+                                    error: "PAIR_TIMEOUT".to_string(),
+                                })
+                                .await;
+                        }
+                    }
+                    if let Some(conn) = inner.pair_conns.lock().unwrap().remove(&peer) {
+                        conn.close(0u32.into(), b"paired");
+                    }
+                });
+            }
+
+            NetworkCommand::GetPeers => {
+                let peers: Vec<DiscoveredPeer> = self
+                    .inner
+                    .discovered_peers
+                    .read()
+                    .await
+                    .values()
+                    .cloned()
+                    .collect();
+                for peer in peers {
+                    let _ = self
+                        .inner
+                        .event_tx
+                        .send(NetworkEvent::PeerDiscovered(peer))
+                        .await;
+                }
+            }
+
+            NetworkCommand::SendFileRequest {
+                peer_id,
+                request,
+                reply,
+            } => {
+                let Ok(peer) = EndpointId::from_str(&peer_id) else {
+                    let _ = reply.send(Err("Bad peer id".to_string()));
+                    return;
+                };
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let res = inner.send_file_request(peer, request).await;
+                    let _ = reply.send(res);
+                });
+            }
+
+            NetworkCommand::RefreshNetwork => {
+                info!("Network changed: notifying iroh endpoint");
+                self.inner.endpoint.network_change().await;
+                let stale_file: Vec<Connection> = self
+                    .inner
+                    .file_conns
+                    .lock()
+                    .unwrap()
+                    .drain()
+                    .map(|(_, c)| c)
+                    .collect();
+                for conn in stale_file {
+                    conn.close(0u32.into(), b"network_change");
+                }
+                let stale_pair: Vec<Connection> = self
+                    .inner
+                    .pair_conns
+                    .lock()
+                    .unwrap()
+                    .drain()
+                    .map(|(_, c)| c)
+                    .collect();
+                for conn in stale_pair {
+                    conn.close(0u32.into(), b"network_change");
+                }
+                let trusted: Vec<EndpointId> = self
+                    .inner
+                    .trusted_peers
+                    .read()
+                    .await
+                    .iter()
+                    .copied()
+                    .collect();
+                for peer in trusted {
+                    self.inner.spawn_dial_sync_force(peer);
                 }
             }
 
             NetworkCommand::ReconnectPeers {
                 paired_peer_addresses,
             } => {
-                info!("Reconnecting to peers");
-
-                // Re-populate ready_peers for already-connected peers.
-                // This is needed because ready_peers is cleared on app pause, but
-                // connections may survive the pause. Without this, wait_for_peers_ready()
-                // would timeout even though peers are actually connected and subscribed.
-                let mesh_peers: std::collections::HashSet<PeerId> = self
-                    .swarm
-                    .behaviour()
-                    .gossipsub
-                    .all_mesh_peers()
-                    .cloned()
-                    .collect();
-
-                for peer_id in &mesh_peers {
-                    if !self.ready_peers.contains_key(peer_id) {
-                        self.ready_peers.insert(*peer_id, Instant::now());
-                        info!("Re-added mesh peer {} to ready_peers on reconnect", peer_id);
-
-                        // Emit PeerReady event so AppState.ready_peers is also updated
-                        let _ = self
-                            .event_tx
-                            .send(NetworkEvent::PeerReady {
-                                peer_id: peer_id.to_string(),
-                            })
-                            .await;
-                    }
-                }
-
-                if !mesh_peers.is_empty() {
-                    info!(
-                        "Re-populated {} ready peers from gossipsub mesh",
-                        mesh_peers.len()
-                    );
-                }
-
-                // Track which peers we've attempted to dial
-                let mut dialed_peers: std::collections::HashSet<PeerId> =
-                    std::collections::HashSet::new();
-
-                // First, try to dial discovered peers (freshest addresses from mDNS)
-                for (peer_id, peer) in &self.discovered_peers {
-                    // Skip peers that are already connected
-                    if self.connected_peers.contains_key(peer_id) {
-                        continue;
-                    }
-                    if let Some(addr_str) = peer.addresses.first() {
-                        if let Ok(addr) = addr_str.parse::<Multiaddr>() {
-                            info!(
-                                "Attempting to reconnect to discovered peer {} at {}",
-                                peer_id, addr
-                            );
-                            if let Err(e) = self.swarm.dial(addr) {
-                                warn!("Failed to initiate reconnection to {}: {}", peer_id, e);
-                            }
-                            dialed_peers.insert(*peer_id);
+                let mut targets: HashSet<EndpointId> =
+                    self.inner.trusted_peers.read().await.clone();
+                for (peer_id_str, _) in paired_peer_addresses {
+                    if let Ok(pid) = EndpointId::from_str(&peer_id_str) {
+                        if self.inner.is_trusted(&pid).await {
+                            targets.insert(pid);
                         }
                     }
                 }
-
-                // Then, try paired peers using their last-known addresses as fallback
-                // This handles the case where mDNS expired but we still have cached addresses
-                for (peer_id_str, addresses) in &paired_peer_addresses {
-                    if let Ok(peer_id) = peer_id_str.parse::<PeerId>() {
-                        // Skip if already connected or already dialed
-                        if self.connected_peers.contains_key(&peer_id)
-                            || dialed_peers.contains(&peer_id)
-                        {
-                            continue;
-                        }
-
-                        // Try the first available address
-                        for addr_str in addresses {
-                            if let Ok(addr) = addr_str.parse::<Multiaddr>() {
-                                info!(
-                                    "Attempting to reconnect to paired peer {} using cached address {}",
-                                    peer_id, addr
-                                );
-                                if let Err(e) = self.swarm.dial(addr.clone()) {
-                                    warn!(
-                                        "Failed to dial paired peer {} at {}: {}",
-                                        peer_id, addr, e
-                                    );
-                                } else {
-                                    dialed_peers.insert(peer_id);
-                                    break; // Only try one address per peer
-                                }
-                            }
-                        }
+                let any_open = targets.iter().any(|p| self.inner.has_open_peer(p));
+                if targets.is_empty() || any_open {
+                    self.consecutive_empty_reconnects = 0;
+                } else {
+                    if self.consecutive_empty_reconnects > 0 {
+                        info!(
+                            "Consecutive empty reconnects ({}): notifying iroh endpoint of network change",
+                            self.consecutive_empty_reconnects
+                        );
+                        self.inner.endpoint.network_change().await;
+                    }
+                    self.consecutive_empty_reconnects =
+                        self.consecutive_empty_reconnects.saturating_add(1);
+                }
+                let mut dialed = 0usize;
+                for peer in targets {
+                    if !self.inner.has_open_peer(&peer) {
+                        self.inner.spawn_dial_sync(peer);
+                        dialed += 1;
                     }
                 }
-
-                info!(
-                    "Reconnection initiated: {} peers dialed ({} discovered, {} from vault cache)",
-                    dialed_peers.len(),
-                    self.discovered_peers.len(),
-                    paired_peer_addresses.len()
-                );
-            }
-
-            // Handled in `run()`, which returns before dispatching here.
-            NetworkCommand::Shutdown => {}
-
-            NetworkCommand::RefreshNetwork => self.refresh_network().await,
-
-            NetworkCommand::SendFileRequest {
-                peer_id,
-                request,
-                reply,
-            } => match peer_id.parse::<PeerId>() {
-                Ok(peer) => {
-                    let request_id = self.swarm.behaviour_mut().file.send_request(&peer, request);
-                    self.pending_file_requests.insert(request_id, reply);
+                debug!("ReconnectPeers initiated {} sync dial(s)", dialed);
+                if dialed == 0 {
+                    crate::sync_core::state()
+                        .dials_complete_notify
+                        .notify_waiters();
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(format!("Bad peer id: {}", e)));
-                }
-            },
-
-            NetworkCommand::StartListening | NetworkCommand::StopListening => {
-                // Already handled during initialization
             }
 
             NetworkCommand::RefreshPeer { peer_id } => {
-                // Re-emit PeerDiscovered event for a specific peer if it exists in our cache
-                // This is used after unpairing to make the peer appear in discovered list again
-                if let Ok(pid) = peer_id.parse::<PeerId>() {
-                    if let Some(peer) = self.discovered_peers.get(&pid) {
-                        debug!("Refreshing peer {} for re-discovery", peer_id);
+                if let Ok(pid) = EndpointId::from_str(&peer_id) {
+                    if let Some(peer) = self.inner.discovered_peers.read().await.get(&pid).cloned()
+                    {
                         let _ = self
+                            .inner
                             .event_tx
-                            .send(NetworkEvent::PeerDiscovered(peer.clone()))
+                            .send(NetworkEvent::PeerDiscovered(peer))
                             .await;
-                    } else {
-                        debug!("Peer {} not in discovered cache, cannot refresh", peer_id);
                     }
                 }
             }
 
             NetworkCommand::AnnounceDeviceName { device_name } => {
-                // Update our stored device name so we can announce it on new connections
-                self.device_name = device_name.clone();
-
-                // Broadcast device name to all peers via gossipsub
-                // Use our local peer_id so receiving peers can update their discovered list
-                let local_peer_id = self.swarm.local_peer_id().to_string();
-                let announce_msg = DeviceAnnounceMessage {
-                    peer_id: local_peer_id,
+                *self.inner.device_name.write().await = device_name.clone();
+                self.inner
+                    .endpoint
+                    .set_user_data_for_address_lookup(truncate_user_data(&device_name));
+                let msg = ProtocolMessage::DeviceAnnounce(DeviceAnnounceMessage {
+                    peer_id: self.inner.endpoint.id().to_string(),
                     device_name,
                     timestamp: Utc::now(),
-                };
-                let protocol_msg = ProtocolMessage::DeviceAnnounce(announce_msg);
-                match self.swarm.behaviour_mut().publish_clipboard(&protocol_msg) {
-                    Ok(_) => {
-                        debug!("Broadcast device name announcement");
-                    }
-                    Err(e) => {
-                        warn!("Failed to broadcast device name announcement: {}", e);
-                    }
-                }
+                });
+                let _ = self.inner.broadcast_msg(&msg);
             }
 
             NetworkCommand::RequestSync { peer_id } => {
-                // Send a SyncRequest to a peer to get hashes of messages we missed
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    let local_peer_id = self.swarm.local_peer_id().to_string();
-                    let sync_request = super::protocol::SyncMessage::Request {
-                        peer_id: local_peer_id,
-                    };
-                    let protocol_msg = ProtocolMessage::Sync(sync_request);
-                    if let Ok(message) = protocol_msg.to_bytes() {
-                        let request = ReqPairingRequest { message };
-                        self.swarm
-                            .behaviour_mut()
-                            .request_response
-                            .send_request(&peer, request);
-                        debug!("Sent SyncRequest to {}", peer_id);
+                if let Ok(peer) = EndpointId::from_str(&peer_id) {
+                    let msg = ProtocolMessage::Sync(SyncMessage::Request {
+                        peer_id: self.inner.endpoint.id().to_string(),
+                    });
+                    if !self.inner.send_to_peer(&peer, msg) {
+                        debug!("Cannot send SyncRequest to {}: not connected", peer_id);
                     }
                 }
             }
 
             NetworkCommand::RequestContent { peer_id, hash } => {
-                // Request full content for a specific hash from a peer
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    let content_request =
-                        super::protocol::SyncMessage::ContentRequest { hash: hash.clone() };
-                    let protocol_msg = ProtocolMessage::Sync(content_request);
-                    if let Ok(message) = protocol_msg.to_bytes() {
-                        let request = ReqPairingRequest { message };
-                        self.swarm
-                            .behaviour_mut()
-                            .request_response
-                            .send_request(&peer, request);
-                        debug!(
-                            "Sent ContentRequest to {} for hash {}",
-                            peer_id,
-                            &hash[..8.min(hash.len())]
-                        );
+                if let Ok(peer) = EndpointId::from_str(&peer_id) {
+                    let msg = ProtocolMessage::Sync(SyncMessage::ContentRequest { hash });
+                    if !self.inner.send_to_peer(&peer, msg) {
+                        debug!("Cannot send ContentRequest to {}: not connected", peer_id);
                     }
                 }
             }
 
             NetworkCommand::SendHashListResponse { peer_id, hashes } => {
-                // Send a hash list response to a peer who requested sync
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    if let Some(channel) = self.pending_responses.remove(&peer) {
-                        let hash_response =
-                            super::protocol::SyncMessage::HashListResponse { hashes };
-                        let protocol_msg = ProtocolMessage::Sync(hash_response);
-                        if let Ok(message) = protocol_msg.to_bytes() {
-                            let response = ReqPairingResponse { message };
-                            if self
-                                .swarm
-                                .behaviour_mut()
-                                .request_response
-                                .send_response(channel, response)
-                                .is_ok()
-                            {
-                                debug!("Sent HashListResponse to {}", peer_id);
-                            } else {
-                                warn!("Failed to send HashListResponse to {}", peer_id);
-                            }
-                        }
-                    } else {
-                        warn!(
-                            "No pending response channel for peer {} (HashListResponse)",
+                if let Ok(peer) = EndpointId::from_str(&peer_id) {
+                    let msg = ProtocolMessage::Sync(SyncMessage::HashListResponse { hashes });
+                    if !self.inner.send_to_peer(&peer, msg) {
+                        debug!(
+                            "Cannot send HashListResponse to {}: not connected",
                             peer_id
                         );
                     }
@@ -1363,34 +1940,328 @@ impl NetworkManager {
             }
 
             NetworkCommand::SendContentResponse { peer_id, message } => {
-                // Send content response to a peer who requested a specific message
-                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                    if let Some(channel) = self.pending_responses.remove(&peer) {
-                        let content_response =
-                            super::protocol::SyncMessage::ContentResponse { message };
-                        let protocol_msg = ProtocolMessage::Sync(content_response);
-                        if let Ok(msg_bytes) = protocol_msg.to_bytes() {
-                            let response = ReqPairingResponse { message: msg_bytes };
-                            if self
-                                .swarm
-                                .behaviour_mut()
-                                .request_response
-                                .send_response(channel, response)
-                                .is_ok()
-                            {
-                                debug!("Sent ContentResponse to {}", peer_id);
-                            } else {
-                                warn!("Failed to send ContentResponse to {}", peer_id);
-                            }
-                        }
-                    } else {
-                        warn!(
-                            "No pending response channel for peer {} (ContentResponse)",
-                            peer_id
-                        );
+                if let Ok(peer) = EndpointId::from_str(&peer_id) {
+                    let msg = ProtocolMessage::Sync(SyncMessage::ContentResponse { message });
+                    if !self.inner.send_to_peer(&peer, msg) {
+                        debug!("Cannot send ContentResponse to {}: not connected", peer_id);
                     }
                 }
             }
+
+            NetworkCommand::AddTrustedPeer { peer_id } => {
+                if let Ok(pid) = EndpointId::from_str(&peer_id) {
+                    self.inner.trusted_peers.write().await.insert(pid);
+                    self.inner.spawn_dial_sync(pid);
+                }
+            }
+
+            NetworkCommand::RemoveTrustedPeer { peer_id } => {
+                if let Ok(pid) = EndpointId::from_str(&peer_id) {
+                    self.inner.trusted_peers.write().await.remove(&pid);
+                    self.inner.drop_peer(pid).await;
+                }
+            }
+
+            NetworkCommand::CreatePairingInvite { reply } => {
+                let code = self.inner.create_invite_code();
+                let _ = reply.send(Ok(code));
+            }
+
+            NetworkCommand::JoinPairingInvite {
+                host_id,
+                token,
+                device_name,
+                public_key,
+                reply,
+            } => {
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let res = inner
+                        .join_invite(host_id, token, device_name, public_key)
+                        .await;
+                    let _ = reply.send(res);
+                });
+            }
         }
+    }
+}
+
+async fn write_json_frame(send: &mut SendStream, bytes: &[u8]) -> std::io::Result<()> {
+    let len = u32::try_from(bytes.len()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large")
+    })?;
+    if len as usize > MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    send.write_all(&len.to_be_bytes())
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
+    send.write_all(bytes)
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
+    Ok(())
+}
+
+async fn read_json_frame(recv: &mut RecvStream) -> std::io::Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    recv.read_exact(&mut len_buf)
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e))?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("frame too large: {len}"),
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf)
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e))?;
+    Ok(buf)
+}
+
+#[derive(Clone)]
+struct SyncProto(Inner);
+
+impl std::fmt::Debug for SyncProto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SyncProto")
+    }
+}
+
+impl ProtocolHandler for SyncProto {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.0.handle_sync_incoming(connection).await;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct PairProto(Inner);
+
+impl std::fmt::Debug for PairProto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairProto")
+    }
+}
+
+impl ProtocolHandler for PairProto {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.0.handle_pair_incoming(connection).await;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct InviteProto(Inner);
+
+impl std::fmt::Debug for InviteProto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InviteProto")
+    }
+}
+
+impl ProtocolHandler for InviteProto {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.0.handle_invite_incoming(connection).await;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct FileProto(Inner);
+
+impl std::fmt::Debug for FileProto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileProto")
+    }
+}
+
+impl ProtocolHandler for FileProto {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.0.handle_file_incoming(connection).await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn is_valid_endpoint_id_accepts_iroh_hex_and_rejects_legacy() {
+        let key = SecretKey::generate();
+        let valid_id = key.public().to_string();
+        assert!(is_valid_endpoint_id(&valid_id));
+
+        // Legacy libp2p base58 PeerId
+        assert!(!is_valid_endpoint_id(
+            "12D3KooWRjN2wVJqH3vF9xQ4kL8mN7pR2sT5uV6wX1yZ3aB4cD5e"
+        ));
+        assert!(!is_valid_endpoint_id(""));
+        assert!(!is_valid_endpoint_id("not-an-id"));
+    }
+
+    #[test]
+    fn invite_code_round_trip_and_normalization() {
+        let host_id = SecretKey::generate().public();
+        let token = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        let code = encode_invite_code(host_id, token);
+        assert!(code.starts_with("CLP1-"));
+
+        let (decoded_id, decoded_token) = decode_invite_code(&code).expect("decode round-trip");
+        assert_eq!(decoded_id, host_id);
+        assert_eq!(decoded_token, token);
+
+        // Lowercase + whitespace
+        let messy = format!("  {} \n ", code.to_lowercase());
+        let (decoded_id2, decoded_token2) =
+            decode_invite_code(&messy).expect("decode normalized");
+        assert_eq!(decoded_id2, host_id);
+        assert_eq!(decoded_token2, token);
+
+        // Invalid prefix / length / garbage
+        assert_eq!(
+            decode_invite_code("NP1-AAAA"),
+            Err("INVITE_INVALID_PREFIX".to_string())
+        );
+        assert_eq!(
+            decode_invite_code("CLP1-AAAA"),
+            Err("INVITE_CORRUPTED".to_string())
+        );
+        assert_eq!(
+            decode_invite_code("CLP1-!!!"),
+            Err("INVITE_CORRUPTED".to_string())
+        );
+    }
+
+    #[test]
+    fn classify_transport_addr_covers_lan_p2p_and_relay() {
+        let ip_addr = |s: &str| TransportAddr::Ip(s.parse::<SocketAddr>().unwrap());
+
+        assert_eq!(
+            classify_transport_addr(&ip_addr("192.168.1.10:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("10.0.0.5:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("172.16.0.5:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("169.254.1.2:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("127.0.0.1:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("8.8.8.8:443")),
+            PeerConnectionType::P2p
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("[fe80::1]:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("[fd12:3456:789a::1]:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("[::1]:1234")),
+            PeerConnectionType::Lan
+        );
+        assert_eq!(
+            classify_transport_addr(&ip_addr("[2001:4860:4860::8888]:443")),
+            PeerConnectionType::P2p
+        );
+        assert_eq!(
+            classify_transport_addr(&TransportAddr::Relay(
+                "https://relay.example.com/".parse().unwrap()
+            )),
+            PeerConnectionType::Relay
+        );
+    }
+
+    #[test]
+    fn is_priority_msg_classifies_control_and_bulk_payloads() {
+        let make_clip = |len: usize, content_type: Option<&str>, file_name: Option<&str>| {
+            ClipboardMessage {
+                id: "id".to_string(),
+                content_hash: "hash".to_string(),
+                encrypted_content: vec![0u8; len],
+                timestamp: Utc::now(),
+                origin_device_id: "dev".to_string(),
+                origin_device_name: "Dev".to_string(),
+                content_type: content_type.map(str::to_string),
+                file_name: file_name.map(str::to_string),
+            }
+        };
+
+        assert!(is_priority_msg(&ProtocolMessage::DeviceAnnounce(
+            DeviceAnnounceMessage {
+                peer_id: "p".to_string(),
+                device_name: "d".to_string(),
+                timestamp: Utc::now(),
+            }
+        )));
+        assert!(is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::Request {
+                peer_id: "p".to_string(),
+            }
+        )));
+        assert!(is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::HashListResponse { hashes: vec![] }
+        )));
+        assert!(is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::ContentRequest {
+                hash: "h".to_string(),
+            }
+        )));
+        assert!(is_priority_msg(&ProtocolMessage::Clipboard(make_clip(
+            16 * 1024,
+            None,
+            None
+        ))));
+        assert!(is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::ContentResponse {
+                message: make_clip(1024, None, None),
+            }
+        )));
+
+        assert!(!is_priority_msg(&ProtocolMessage::Clipboard(make_clip(
+            100,
+            Some("image/jpeg"),
+            None
+        ))));
+        assert!(!is_priority_msg(&ProtocolMessage::Clipboard(make_clip(
+            100,
+            None,
+            Some("shot.png")
+        ))));
+        assert!(!is_priority_msg(&ProtocolMessage::Clipboard(make_clip(
+            16 * 1024 + 1,
+            None,
+            None
+        ))));
+        assert!(!is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::ContentResponse {
+                message: make_clip(16 * 1024 + 1, None, None),
+            }
+        )));
+        assert!(!is_priority_msg(&ProtocolMessage::Sync(
+            SyncMessage::ContentResponse {
+                message: make_clip(100, Some("image/jpeg"), None),
+            }
+        )));
     }
 }

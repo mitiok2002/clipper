@@ -77,9 +77,13 @@ pub struct VaultData {
     #[serde(default)]
     pub device_identity: Option<DeviceIdentity>,
 
-    /// libp2p Ed25519 keypair (protobuf-encoded)
+    /// Legacy libp2p Ed25519 keypair (kept so existing encrypted vaults deserialize cleanly)
     #[serde(default)]
     pub libp2p_keypair: Option<Vec<u8>>,
+
+    /// iroh Ed25519 secret key (32 raw bytes)
+    #[serde(default)]
+    pub iroh_secret_key: Option<Vec<u8>>,
 }
 
 /// Get the path to the vault file.

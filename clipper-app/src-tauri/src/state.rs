@@ -9,7 +9,7 @@ use tracing::{debug, warn};
 use crate::clipboard::ClipboardEntry;
 use crate::error::Result;
 use crate::network::protocol::ClipboardMessage;
-use crate::network::{DiscoveredPeer, NetworkCommand, NetworkStatus};
+use crate::network::{DiscoveredPeer, NetworkCommand, NetworkStatus, PeerConnectionType};
 use crate::security::PairingSession;
 use crate::storage::{AppSettings, DeviceIdentity, PairedPeer};
 use crate::vault::{VaultManager, VaultStatus};
@@ -63,8 +63,11 @@ pub struct AppState {
     pub is_foreground: Arc<RwLock<bool>>,
     /// Peers confirmed ready to receive broadcast messages.
     /// This is protocol-agnostic - the network layer determines what "ready" means.
-    /// Currently: gossipsub topic subscription. Future: could be any protocol.
     pub ready_peers: Arc<RwLock<HashSet<String>>>,
+    /// Active transport path classification per connected peer (`lan` / `p2p` / `relay`).
+    pub peer_connection_types: Arc<RwLock<HashMap<String, PeerConnectionType>>>,
+    /// Local iroh EndpointId (string form) once network services have started.
+    pub endpoint_id: Arc<RwLock<Option<String>>>,
     /// Current vault authentication status
     pub vault_status: Arc<RwLock<VaultStatus>>,
     /// VaultManager instance for encrypted storage (only present when vault is open)
@@ -289,6 +292,8 @@ impl AppState {
             pending_clipboard: Arc::new(RwLock::new(None)),
             is_foreground: Arc::new(RwLock::new(true)), // Assume foreground at start
             ready_peers: Arc::new(RwLock::new(HashSet::new())), // No peers ready initially
+            peer_connection_types: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_id: Arc::new(RwLock::new(None)),
             vault_status: Arc::new(RwLock::new(VaultStatus::NotSetup)), // Vault starts as not setup
             vault_manager: Arc::new(RwLock::new(None)), // No vault manager until unlocked
             clipboard_monitor: Arc::new(RwLock::new(None)), // Set when services start

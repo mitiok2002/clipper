@@ -192,6 +192,20 @@ enum Message {
         #[serde(default)]
         error: Option<String>,
     },
+    /// Show a high-priority heads-up notification for an incoming pairing request.
+    #[serde(rename = "pairingrequest")]
+    PairingRequest {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        #[serde(rename = "deviceName")]
+        device_name: String,
+    },
+    /// Cancel a previously posted pairing request notification.
+    #[serde(rename = "pairingcancel")]
+    PairingCancel {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
 }
 
 /// Real Downloads relative path reported by ClipperSyncService on connect.
@@ -515,6 +529,21 @@ pub fn ask_offer(id: &str, name: &str, size: u64, from: &str) -> bool {
         name: name.to_string(),
         size,
         from: from.to_string(),
+    })
+}
+
+/// Shows a high-priority heads-up notification for an incoming pairing request.
+pub fn notify_pairing_request(session_id: &str, device_name: &str) -> bool {
+    send(Message::PairingRequest {
+        session_id: session_id.to_string(),
+        device_name: device_name.to_string(),
+    })
+}
+
+/// Dismisses a previously posted pairing request notification.
+pub fn cancel_pairing_notification(session_id: &str) -> bool {
+    send(Message::PairingCancel {
+        session_id: session_id.to_string(),
     })
 }
 

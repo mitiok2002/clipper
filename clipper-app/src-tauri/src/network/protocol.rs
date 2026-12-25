@@ -3,16 +3,15 @@ use serde::{Deserialize, Serialize};
 
 /// Largest clipboard content we will sync, in bytes.
 ///
-/// This and [`GOSSIPSUB_MAX_TRANSMIT_SIZE`] are two halves of one budget: content is
+/// This and [`MAX_FRAME_BYTES`] are two halves of one budget: content is
 /// AES-GCM encrypted (+28 bytes), base64 encoded (~1.34x) and wrapped in a JSON envelope,
-/// so the wire size is roughly 1.4x the content. The transmit size must stay above that
-/// product or large copies fail to publish.
+/// so the wire size is roughly 1.4x the content. The frame limit must stay above that
+/// product or large copies fail to send.
 pub const MAX_CLIPBOARD_CONTENT_BYTES: usize = 1024 * 1024;
 
-/// Maximum gossipsub RPC size. libp2p defaults to 64 KiB, which silently capped clipboard
-/// sync far below [`MAX_CLIPBOARD_CONTENT_BYTES`].
+/// Maximum length-prefixed JSON frame size on the sync and pairing streams (32 MiB).
 /// Sized for images: [`crate::clipboard::content::MAX_IMAGE_BYTES`] at ~1.4x wire overhead.
-pub const GOSSIPSUB_MAX_TRANSMIT_SIZE: usize = 24 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 /// Serializes `Vec<u8>` as a base64 string rather than a JSON array of decimal numbers.
 /// The array form costs ~3.6 wire bytes per payload byte; base64 costs ~1.34.
@@ -146,6 +145,24 @@ pub struct DeviceAnnounceMessage {
     pub peer_id: String,
     pub device_name: String,
     pub timestamp: DateTime<Utc>,
+}
+
+/// One-time internet invite-code join request (sent over `INVITE_ALPN`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteJoinRequest {
+    pub token: Vec<u8>,
+    pub device_name: String,
+    pub public_key: Vec<u8>,
+}
+
+/// One-time internet invite-code join response (sent over `INVITE_ALPN`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteJoinResponse {
+    pub ok: bool,
+    pub device_name: String,
+    pub public_key: Vec<u8>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl ProtocolMessage {

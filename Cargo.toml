@@ -34,21 +34,11 @@ serde_json = "1"
 # Async runtime
 tokio = { version = "1", features = ["full", "sync"] }
 futures = "0.3"
-async-trait = "0.1"
 
-# libp2p networking
-libp2p = { version = "0.56", features = [
-    "tokio",
-    "tcp",
-    "noise",
-    "yamux",
-    "mdns",
-    "gossipsub",
-    "request-response",
-    "identify",
-    "ping",
-    "macros",
-] }
+# iroh networking
+iroh = { version = "1.6", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
+data-encoding = "2"
 
 # Cryptography
 aes-gcm = "0.11"
@@ -85,9 +75,8 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 
-# Optimize dev builds too: unoptimized AES-GCM, SHA-256, Noise and yamux move files
-# at a few MB/s. Generic libp2p code is compiled inside our crate (the swarm is generic
-# over our behaviour), so the app crate needs some optimization as well.
+# Optimize dev builds too: unoptimized AES-GCM, SHA-256, and QUIC move files
+# at a few MB/s.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
