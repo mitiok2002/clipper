@@ -4,7 +4,7 @@
 
 <p align="center">
   Cross-platform P2P clipboard, screenshot, and file sharing for <strong>macOS</strong>, <strong>Windows</strong>, and <strong>Android</strong>.<br>
-  Direct over local Wi-Fi — no cloud servers, no accounts.
+  Direct P2P over LAN &amp; Internet (QUIC) — no cloud storage, no accounts.
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
 
 > Clipper started as a personal project to solve seamless clipboard syncing across **Android**, **macOS**, and **Windows**.
 >
-> Real-time sync works over the **same local Wi-Fi network**, though devices don't need to be online at the same time: if another device is asleep or away, recent copies stay queued for **24 hours** and arrive automatically once it reconnects to the same Wi-Fi. Along the way, it also solved fast file transfers between devices. No cloud storage or third-party servers — strictly direct, encrypted device-to-device transfer.
+> Devices sync in real time both on the **same local Wi-Fi (LAN)** and **over the internet** (direct P2P hole-punching or encrypted QUIC relay — works even over mobile LTE), with an optional **Local network only** toggle in Settings. Devices don't need to be online at the same time: if a paired device is offline or asleep, recent copies stay queued for **24 hours** and arrive automatically once it reconnects. Along the way, it also solved fast encrypted file transfers between devices. No cloud storage, no accounts — strictly end-to-end encrypted device-to-device transfer.
 
 ### Download
 
@@ -52,10 +52,11 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 
 ### Features
 
-- **Local Wi-Fi real-time sync:** Synchronize copied text and images (up to **12 MB**, with configurable compression presets) directly between paired devices connected to the **same local Wi-Fi network** — no cloud servers or internet required.
+- **Real-time P2P sync over LAN & Internet:** Synchronize copied text and images (up to **12 MB**, with configurable compression presets) directly over **local Wi-Fi (LAN)** and across **different networks / mobile LTE** via direct P2P hole-punching or encrypted QUIC relay. Paired devices display live `LAN`, `P2P`, or `Relay` badges, and an optional **Local network only** toggle in **Settings → Network** keeps all traffic strictly on Wi-Fi.
+- **Redesigned Devices tab & Internet Invite Codes:** Unified **`+ Add`** sheet supports both automatic **mDNS** nearby pairing (with 6-digit PIN verification and Android heads-up pairing notifications) and one-time **`CLP1-...` invite codes** (valid for 15 minutes) for pairing devices across different networks.
 - **Two-way screenshot & image sync:** New Android screenshots automatically sync to paired **macOS** and **Windows** devices (`Clipboard` for instant `⌘V` / `Ctrl+V`, `As file`, or `Clipboard & file`) — and screenshots copied to the clipboard on macOS or Windows sync right back to Android and other paired devices.
 - **Encrypted chunked file transfers & Drop Island:** Send files strictly to online paired devices (with a multi-device recipient picker when 2+ peers are online), live progress tracking, cancel support, and native OS folder pickers, plus a compact pure-black **File Drop Island** on macOS/Windows (auto-appears on macOS when dragging files, 3 screen edges, vertical progress on side shelves, and a 1-click completion capsule with **In Finder** / **In Folder** and **Open**), **Android 16+ Live Updates** status-bar capsules with ETA, and actionable file-saved notifications (**Open** / **Downloads**).
-- **24-hour offline history buffer:** When paired devices have no direct Wi-Fi connection (for example, when you step out with your phone or a computer is asleep), Clipper queues up to **20** recent copies for 24 hours and delivers them automatically once back on the same Wi-Fi network (items older than 5 minutes are added to **History** without overwriting your active OS clipboard).
+- **24-hour offline history buffer:** When paired devices are temporarily offline (for example, when you step out with your phone or a computer is asleep), Clipper queues up to **20** recent copies for 24 hours and delivers them automatically once the peer comes back online (Wi-Fi or mobile internet; items older than 5 minutes are added to **History** without overwriting your active OS clipboard).
 - **Desktop tray & global shortcut:** Lives cleanly in the **macOS Menu Bar** (without a Dock icon) and the **Windows System Tray**, offering `Send File…`, `Open Downloads Folder`, device status, a 5-item `Recent` submenu, `Settings…`, `Quit`, and a configurable global shortcut (`⌘⇧D` on macOS / `Ctrl+Shift+D` on Windows).
 - **Windows desktop support:** Full clipboard image sync, native Windows file and folder dialogs, system tray transfer progress tooltip, and **Windows Hello** unlock.
 - **Themes & localization:** Switch between **Light**, **Dark**, and **System** themes and **English** / **Russian** (`EN` / `RU`) UI languages.
@@ -108,25 +109,26 @@ Grab the latest installers and packages from [GitHub Releases](https://github.co
 
 #### 4. Pairing Devices
 
-1. Make sure your devices are on the **same local Wi-Fi network** (with client/AP isolation disabled).
-2. Keep Clipper open on both devices and go to **Devices → Discovered Devices**.
-3. Tap **Pair** next to the target device.
-4. Verify the 6-digit code in **Confirm PIN** matches on both screens and confirm pairing.
+Open **Devices → + Add** on both devices and pick the flow that fits your network:
 
-Once paired, clipboard text, images, screenshots, and files sync directly over your LAN.
+1. **Same Wi-Fi (LAN):** The nearby device appears automatically via **mDNS**. Tap **Pair**, then verify the matching 6-digit PIN on both screens and confirm (on Android, incoming pairing requests also show a heads-up notification if the app is in the background).
+2. **Different networks (Internet):** On one device tap **+ Add → Create code** to generate a one-time `CLP1-...` invite code valid for **15 minutes**, then enter that code on the second device to pair.
+
+Once paired, clipboard text, images, screenshots, and files sync securely over LAN or the internet (with live `LAN`, `P2P`, or `Relay` status badges).
 
 ### Private by Default
 
-- **LAN-only discovery & transport:** Devices discover each other locally via **mDNS** and communicate directly over **TCP port `31773`** using **libp2p** — traffic never leaves your Wi-Fi network.
-- **Per-device end-to-end encryption:** Every pairing establishes keys via **X25519** and encrypts payloads with **AES-256-GCM** individually per paired peer (never reusing a single ciphertext across devices).
-- **Zero telemetry, zero accounts:** No sign-ups, no cloud relays, no analytics, and no tracking.
+- **`iroh` (QUIC + TLS 1.3) transport:** Local discovery via **mDNS** and direct LAN connections on home Wi-Fi; across different networks, Clipper uses direct P2P hole-punching with an encrypted QUIC relay fallback (the relay only forwards opaque encrypted packets and stores nothing).
+- **Optional Local network only mode:** Toggle **Local network only** in **Settings → Network** to disable relays and external discovery completely so traffic never leaves your Wi-Fi.
+- **Double E2E encryption:** On top of QUIC/TLS 1.3, every pairing derives keys via **X25519** and encrypts clipboard payloads & files with **AES-256-GCM** individually per paired peer (never reusing ciphertext across devices).
+- **Zero telemetry, zero cloud storage, zero accounts:** No sign-ups, no analytics, and no tracking.
 - Read more in [SECURITY.md](SECURITY.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Origin & Attribution
 
 **Clipper** is an active fork of **[DecentPaste](https://github.com/decentpaste/decentpaste)** (branched from **v0.8.1**).
 
-Many thanks to the original DecentPaste authors and contributors for designing and building the **Tauri v2**, **libp2p**, and encrypted vault foundation that makes local-first P2P clipboard sharing possible. Building on top of DecentPaste v0.8.1, Clipper extends the experience with a desktop Menu Bar / System Tray workflow, two-way automatic screenshot and compressed clipboard image sync (up to 12 MB), encrypted chunked file transfers with live progress & cancel, Windows desktop clipboard image & native dialog support, Light/Dark/System themes, English/Russian localization, screen lock with Touch ID / Biometrics / Windows Hello without vault reset, and a 24-hour offline history buffer.
+Many thanks to the original DecentPaste authors and contributors for designing and building the **Tauri v2** and encrypted vault foundation that makes local-first P2P clipboard sharing possible. Building on top of DecentPaste v0.8.1, Clipper evolved its networking layer from libp2p to **`iroh` (QUIC)** for seamless LAN and internet P2P sync, and extends the experience with a desktop Menu Bar / System Tray workflow, two-way automatic screenshot and compressed clipboard image sync (up to 12 MB), encrypted chunked file transfers with live progress & cancel, Windows desktop clipboard image & native dialog support, Light/Dark/System themes, English/Russian localization, screen lock with Touch ID / Biometrics / Windows Hello without vault reset, and a 24-hour offline history buffer.
 
 > Derived from the [DecentPaste](https://github.com/decentpaste/decentpaste) source code. DecentPaste™ is a trademark of the DecentPaste project. Clipper is an independent fork and is not officially endorsed by DecentPaste.
 
@@ -175,7 +177,7 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 > Проект изначально делался для себя — чтобы решить задачу бесшовной синхронизации буфера обмена между **Android**, **macOS** и **Windows**.
 >
-> В реальном времени устройства синхронизируются в **одной локальной Wi-Fi сети**, но находиться в ней одновременно не обязательно: если второе устройство было офлайн или в другой сети, скопированные записи хранятся **24 часа** и автоматически «долетают» при возвращении в общую Wi-Fi сеть. Попутно решилась и задача быстрой передачи файлов между устройствами. Никакого хранения данных в облаках — только прямая зашифрованная передача с устройства на устройство.
+> Устройства синхронизируются в реальном времени и в **одной локальной Wi-Fi сети**, и **через интернет** (прямой P2P или зашифрованный QUIC-релей — работает даже через мобильный LTE), а при желании в настройках можно включить строгий режим **«Только локальная сеть»**. Находиться онлайн одновременно не обязательно: если второе устройство было выключено или без сети, последние записи хранятся **24 часа** и автоматически «долетают» при подключении. Попутно решилась и задача быстрой передачи файлов между устройствами. Никакого хранения данных в облаках и никаких аккаунтов — только сквозная зашифрованная передача с устройства на устройство.
 
 ### Скачать
 
@@ -190,10 +192,11 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 ### Основные возможности
 
-- **Синхронизация в реальном времени по локальной Wi-Fi сети:** мгновенная передача скопированного текста и изображений (до **12 МБ**, с настраиваемым сжатием) напрямую между связанными устройствами, когда они находятся в **одной локальной Wi-Fi сети** — без облачных серверов и интернета.
+- **Синхронизация в реальном времени по LAN и через интернет:** мгновенная передача скопированного текста и изображений (до **12 МБ**, с настраиваемым сжатием) напрямую в **локальной Wi-Fi сети** и через **интернет / мобильный LTE** (прямой P2P hole-punching или зашифрованный QUIC-релей). Карточки устройств показывают живые бейджи `LAN`, `P2P` или `Relay`, а в **Настройки → Сеть** можно включить строгий режим **«Только локальная сеть»**.
+- **Обновлённая вкладка «Устройства» и коды приглашения:** единое меню **`+ Добавить`** объединяет автоматический поиск устройств рядом по **mDNS** (с подтверждением 6-значного PIN и всплывающими уведомлениями на Android) и одноразовые **коды приглашения `CLP1-...`** (действуют 15 минут) для сопряжения устройств в разных сетях.
 - **Двусторонняя синхронизация скриншотов и изображений:** новые скриншоты с Android автоматически отправляются на связанные устройства **macOS** и **Windows** (`В буфер` для мгновенного `⌘V` / `Ctrl+V`, `Как файл` или `В буфер и файлом`), а скриншоты, скопированные в буфер обмена на компьютере, так же мгновенно прилетают на Android и другие устройства.
 - **Зашифрованная передача файлов чанками и островок сброса:** отправка файлов только подключённым сейчас устройствам (с выбором получателей чекбоксами, если в сети 2+ устройства), отображение прогресса в реальном времени, кнопка отмены и системный выбор папки загрузки, плюс компактный чёрный **островок для файлов** на macOS и Windows (на macOS появляется сам при перетаскивании файлов, 3 края экрана, вертикальный прогресс на боковых полках и капсула завершения с кнопками **«В Finder»** / **«В папке»** и **«Открыть»**), поддержка **Android 16+ Live Updates** у фронтальной камеры с расчётом ETA и уведомления по сохранении файла с кнопками **«Открыть»** и **«Загрузки»**.
-- **Офлайн-буфер истории на 24 часа:** если между устройствами временно нет прямой Wi-Fi связи (например, вы вышли с телефоном из дома или компьютер был выключен), Clipper сохраняет до **20** последних записей на 24 часа и автоматически доставляет их после возвращения в общую Wi-Fi сеть (записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
+- **Офлайн-буфер истории на 24 часа:** если связанное устройство временно без сети (например, телефон был выключен или компьютер уснул), Clipper сохраняет до **20** последних записей на 24 часа и автоматически доставляет их, как только устройство снова выйдет в сеть (Wi-Fi или мобильный интернет; записи старше 5 минут попадают в **Историю**, не перезаписывая текущий буфер обмена).
 - **Системный трей и горячая клавиша на компьютере:** приложение работает в **Menu Bar на macOS** (без иконки в Dock) и в **системном трее Windows** с быстрым меню (`Отправить файл…`, `Открыть папку загрузки`, статус устройств, подменю `Недавнее` на 5 записей, `Настройки…`, `Выход`) и настраиваемой глобальной клавишей (`⌘⇧D` на macOS / `Ctrl+Shift+D` на Windows).
 - **Поддержка Windows:** синхронизация изображений в буфере обмена, системные диалоги выбора файлов и папок, подсказка прогресса передачи в системном трее и разблокировка через **Windows Hello**.
 - **Темы и языки интерфейса:** **Светлая**, **Тёмная** и **Системная** темы, а также полная локализация на **русский** и **английский** языки (`RU` / `EN`).
@@ -246,25 +249,26 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE
 
 #### 4. Сопряжение устройств
 
-1. Убедитесь, что устройства находятся в **одной локальной Wi-Fi сети** (и на роутере отключена изоляция клиентов / AP Isolation).
-2. Держите Clipper открытым на обоих устройствах и перейдите во вкладку **Устройства → Найденные устройства**.
-3. Нажмите **«Связать»** рядом с нужным устройством.
-4. Сверьте 6-значный код в окне **«Подтвердите PIN»** на обоих экранах и подтвердите **Сопряжение**.
+Откройте **Устройства → + Добавить** на обоих устройствах и выберите подходящий способ:
 
-После сопряжения текст, изображения, скриншоты и файлы начнут передаваться напрямую по локальной сети.
+1. **В одной Wi-Fi сети (LAN):** устройство рядом появится автоматически через **mDNS**. Нажмите **«Связать»**, сверьте 6-значный PIN на обоих экранах и подтвердите сопряжение (если на Android приложение свёрнуто, придёт всплывающее уведомление о запросе).
+2. **В разных сетях (через интернет):** на одном устройстве нажмите **+ Добавить → Создать код**, чтобы получить одноразовый код приглашения `CLP1-...` (действует **15 минут**), и введите его на втором устройстве.
+
+После сопряжения текст, изображения, скриншоты и файлы будут синхронизироваться по локальной сети или через интернет (с живыми бейджами `LAN`, `P2P` или `Relay`).
 
 ### Приватность и безопасность
 
-- **Только локальная сеть (LAN):** поиск устройств работает через **mDNS**, а передача данных — напрямую по **TCP-порту `31773`** на базе **libp2p**, без облачных серверов и внешних релеев.
-- **Сквозное шифрование для каждого устройства:** при сопряжении выполняется обмен ключами по **X25519**, а все данные шифруются **AES-256-GCM** индивидуально для каждого связанного устройства (шифротекст никогда не переиспользуется между разными пирами).
-- **Ноль телеметрии и аккаунтов:** без регистрации, аналитики и сбора персональных данных.
+- **Транспорт `iroh` (QUIC + TLS 1.3):** локальный поиск через **mDNS** и прямые LAN-соединения в домашнем Wi-Fi; между разными сетями используется прямой P2P hole-punching с резервным переходом на зашифрованный QUIC-релей (релей только пересылает непрозрачные зашифрованные пакеты и ничего не хранит).
+- **Опциональный режим «Только локальная сеть»:** переключатель в **Настройки → Сеть** полностью отключает релеи и внешнее обнаружение — трафик не покидает ваш Wi-Fi.
+- **Двойное сквозное шифрование:** поверх QUIC/TLS 1.3 при сопряжении выполняется обмен ключами по **X25519**, а буфер обмена и файлы шифруются **AES-256-GCM** индивидуально для каждого связанного устройства (шифротекст никогда не переиспользуется между разными пирами).
+- **Ноль телеметрии, облачного хранения и аккаунтов:** без регистрации, аналитики и сбора персональных данных.
 - Подробности — в документах [SECURITY.md](SECURITY.md) и [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Происхождение проекта и благодарность DecentPaste
 
 **Clipper** — активный форк проекта **[DecentPaste](https://github.com/decentpaste/decentpaste)** (ответвление от версии **v0.8.1**).
 
-Мы искренне благодарны авторам и контрибьюторам оригинального **DecentPaste** за продуманную архитектуру на **Tauri v2**, **libp2p** и зашифрованном локальном хранилище. Развивая эту основу, Clipper добавляет работу из Menu Bar на macOS и трея на Windows, двустороннюю автоматическую синхронизацию скриншотов и сжатых изображений до 12 МБ, шифрованную передачу файлов чанками с прогрессом и отменой, нативную поддержку изображений и диалогов в Windows, светлую/тёмную темы, русскую и английскую локализации, блокировку экрана через Touch ID / биометрию / Windows Hello без сброса хранилища, а также 24-часовой офлайн-буфер истории.
+Мы искренне благодарны авторам и контрибьюторам оригинального **DecentPaste** за продуманную архитектуру на **Tauri v2** и зашифрованном локальном хранилище. Развивая эту основу, Clipper перевёл сетевой слой с libp2p на **`iroh` (QUIC)** для бесшовной синхронизации по LAN и через интернет, а также добавляет работу из Menu Bar на macOS и трея на Windows, двустороннюю автоматическую синхронизацию скриншотов и сжатых изображений до 12 МБ, шифрованную передачу файлов чанками с прогрессом и отменой, нативную поддержку изображений и диалогов в Windows, светлую/тёмную темы, русскую и английскую локализации, блокировку экрана через Touch ID / биометрию / Windows Hello без сброса хранилища и 24-часовой офлайн-буфер истории.
 
 > Производный проект на базе исходного кода [DecentPaste](https://github.com/decentpaste/decentpaste). DecentPaste™ является товарным знаком проекта DecentPaste. Clipper является независимым форком и не имеет официального одобрения со стороны DecentPaste.
 

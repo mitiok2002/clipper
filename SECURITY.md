@@ -22,18 +22,18 @@ Project takes all reports seriously and will respond promptly.
 | Layer              | Technology      | Purpose                                                    |
 |--------------------|-----------------|------------------------------------------------------------|
 | **Key Exchange**   | X25519 ECDH     | Secure key derivation without transmitting secrets         |
-| **Encryption**     | AES-256-GCM     | Authenticated encryption for clipboard and vault           |
+| **Encryption**     | AES-256-GCM     | Authenticated encryption for clipboard, files, and vault   |
 | **Hashing**        | SHA-256         | Echo prevention and integrity verification                 |
-| **Transport**      | libp2p Noise    | Encrypted peer-to-peer connections                         |
+| **Transport**      | `iroh` QUIC/TLS 1.3 | Encrypted P2P connections (`tls-ring` X25519 handshake) |
 | **Key Derivation** | Argon2id        | PIN-to-key derivation (fallback when hardware unavailable) |
-| **Secure Storage** | decentsecret    | Hardware-backed key storage (platform-native)              |
+| **Secure Storage** | `clipper-secret` | Hardware-backed key storage (platform-native)             |
 
 ### Design Principles
 
-- **Local-only by design**: Data never leaves your local network (mDNS discovery)
-- **No cloud servers**: No central point of attack or data collection
-- **Zero-knowledge pairing**: Shared secrets are derived, never transmitted
-- **Per-peer encryption**: Each device pair has a unique encryption key
+- **Optional local-only mode**: Enable **Settings → Network → Local network only** (`lan_only = true`) to disable relays and public discovery completely so traffic stays strictly on Wi-Fi
+- **Zero-knowledge relay threat model**: Across different networks, relays only forward opaque QUIC/TLS 1.3 packets carrying per-peer AES-256-GCM ciphertext and store nothing; no cloud storage, no accounts
+- **Zero-knowledge pairing**: Shared secrets are derived via X25519 ECDH, never transmitted
+- **Per-peer encryption**: Each device pair has a unique encryption key; ciphertext is never reused across peers
 
 ---
 
@@ -86,6 +86,7 @@ sequenceDiagram
 
 - **ECDH math**: Both parties compute `shared = their_private × peer_public`, which yields identical results
 - **PIN verification**: Prevents MITM attacks where an attacker could intercept and substitute public keys
+- **One-time invite codes (`CLP1-...`)**: Cross-network pairing uses `/clipper/invite/1` with a 128-bit single-use token (32-byte host `EndpointId` + 16-byte token) that expires after 15 minutes
 - **No secret transmission**: Even if network traffic is captured, the shared secret cannot be derived without a private key
 
 ---
@@ -100,7 +101,7 @@ flowchart LR
         A1[Plaintext] --> A2[AES-256-GCM Encrypt]
     end
 
-    A2 --> Network["gossipsub + Noise Protocol"]
+    A2 --> Network["/clipper/sync/1 (iroh QUIC + TLS 1.3)"]
 
     subgraph DeviceB["Device B"]
         B1[AES-256-GCM Decrypt] --> B2[Verify hash]
@@ -161,7 +162,7 @@ flowchart TD
 | Paired peers + shared secrets | Decrypt clipboard from each peer     |
 | Clipboard history             | Optional persistence across sessions |
 | Device identity + keypairs    | Consistent identity for pairing      |
-| libp2p keypair                | Consistent PeerId across restarts    |
+| Network secret key (`iroh`)   | Consistent `EndpointId` across restarts |
 
 ### Security Properties
 
@@ -189,21 +190,25 @@ When hardware security is unavailable (e.g., Linux without Secret Service, devic
 
 ### Transport Encryption
 
-All libp2p connections use the **Noise Protocol** for transport encryption, providing:
+All `iroh` connections use **QUIC with TLS 1.3** (`tls-ring` classical X25519 handshakes) across four ALPNs:
 
-- Forward secrecy
-- Mutual authentication
-- Encrypted channels
+- `/clipper/sync/1` — trusted paired peers only (clipboard sync, heartbeats, `DeviceAnnounce`)
+- `/clipper/pair/1` — nearby mDNS PIN pairing
+- `/clipper/invite/1` — one-time cross-network invite-code pairing (`CLP1-...`, 15-minute expiry)
+- `/clipper/file/1` — trusted paired peers only (chunked file transfers)
 
-### Local Network Scope
+Transport encryption provides:
 
-DecentPaste uses **mDNS** for device discovery, which:
+- Forward secrecy and mutual authentication via each peer's `EndpointId`
+- Encrypted channels even when traversing an untrusted relay (double-encrypted with per-peer AES-256-GCM at the application layer)
+- Strict trusted-peer gating on sync and file ALPNs (unpaired peers are rejected)
 
-- Only works on the local network segment
-- Cannot be used for internet-wide attacks
-- Limits exposure to devices on your WiFi/LAN
+### Discovery, DNS & Relay Scope
 
-This is a deliberate security choice — your clipboard data never traverses the internet.
+- **Local discovery:** **mDNS** (`iroh-mdns-address-lookup`) discovers nearby devices on the same LAN.
+- **DNS-over-HTTPS (DoH):** Relay and address-lookup hostnames resolve exclusively via DoH (`1.1.1.1`, `8.8.8.8`, `9.9.9.9`, `1.0.0.1`, `8.8.4.4`, `149.112.112.112`) with plain-DNS fallback disabled, preventing ISP/router DNS poisoning.
+- **Relay threat model:** When peers are on different networks and hole-punching cannot establish a direct P2P path, traffic traverses an encrypted QUIC relay. The relay only forwards opaque encrypted packets, has no access to X25519-derived AES-256-GCM keys, and stores nothing.
+- **Optional `lan_only` mode:** Enabling **Settings → Network → Local network only** switches `iroh` to `presets::Minimal` with `RelayMode::Disabled`, disabling relays and external discovery completely so traffic never leaves Wi-Fi.
 
 ---
 
@@ -222,6 +227,7 @@ This is a deliberate security choice — your clipboard data never traverses the
 
 | Date       | Change                                                                                                                |
 |------------|-----------------------------------------------------------------------------------------------------------------------|
+| 2026-12-25 | Changed: Migrated transport from `libp2p` Noise to `iroh` QUIC/TLS 1.3 (`tls-ring`), added 4 ALPNs, DoH resolver, one-time `CLP1-...` invite codes, and optional `lan_only` mode |
 | 2026-01-11 | Added: Hardware-backed vault security (biometrics, TEE, Keychain) via `tauri-plugin-decentsecret`                     |
 | 2026-01-01 | Fixed: Shared secret no longer transmitted during pairing ([#25](https://github.com/decentpaste/decentpaste/pull/25)) |
 
@@ -230,5 +236,5 @@ This is a deliberate security choice — your clipboard data never traverses the
 ## Further Reading
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Technical implementation details
-- [libp2p Security](https://docs.libp2p.io/concepts/secure-comm/) — Transport layer security
+- [iroh Documentation](https://docs.iroh.computer/) — QUIC/TLS 1.3 P2P transport and relay model
 - [Argon2](https://en.wikipedia.org/wiki/Argon2) — Password hashing for PIN fallback

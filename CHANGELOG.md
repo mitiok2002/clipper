@@ -2,6 +2,26 @@
 
 All notable changes to **Clipper** are documented in this file.
 
+## [0.10.0] - 2026-12-25
+
+### Added
+
+- **Internet & Mobile LTE P2P Sync (`iroh` QUIC):** Replaced `libp2p` with `iroh` (QUIC + TLS 1.3) for seamless real-time sync both on local Wi-Fi (LAN) and across different networks via direct P2P hole-punching or encrypted QUIC relay fallback (works over mobile LTE too), using DNS-over-HTTPS resolution.
+- **One-Time Internet Invite Codes (`CLP1-...`):** Pair devices across different networks using single-use invite codes (valid for 15 minutes) inside **Devices → + Add**.
+- **Local Network Only Toggle:** New switch in **Settings → Network** disables relays and external discovery so all traffic stays strictly on your Wi-Fi network.
+- **Live Connection Type Badges:** Paired device cards now display real-time `LAN`, `P2P`, or `Relay` connection badges.
+- **Incoming Pairing Notifications:** Android shows high-priority heads-up notifications when a pairing request arrives in the background; desktop brings the main window to the front automatically.
+
+### Changed
+
+- **Redesigned Devices Tab:** Cleaner hierarchy for 0-paired and 1+-paired states with a unified `+ Add` adaptive bottom sheet for nearby discovery and invite codes.
+- **One-Time Re-Pairing Required:** Upgrading from `0.9.x` requires re-pairing your devices once due to the transport switch from `libp2p` to `iroh` (local clipboard history and settings are preserved).
+
+### Fixed
+
+- **Human-Readable Pairing & Invite Errors:** Replaced raw protocol errors with clear localized (`EN` / `RU`) messages across pairing and invite-code flows.
+- **LTE Whitelist & Network-Switch Reliability:** Switched `iroh` to classical `X25519` (`tls-ring`) single-packet QUIC handshakes, kept concurrent peer connections alive during simultaneous dials, prioritized control and text messages ahead of large screenshots/files, switched to targeted per-peer clipboard delivery, and added automatic reconnection on Wi-Fi↔LTE switches.
+
 ## [0.9.6] - 2026-12-22
 
 ### Added
@@ -86,6 +106,7 @@ First public release of **Clipper**, a fork of [DecentPaste](https://github.com/
 - **Android Background & Accessibility UX:** Reactive Android Accessibility Service banner with restricted-settings guidance, OxygenOS clipboard overlay detection, and reliable background reconnection.
 - **Automated CI Release Pipeline:** GitHub Actions release builds for macOS (Apple Silicon & Intel), Windows, and Android APK.
 
+[0.10.0]: https://github.com/mitiok2002/clipper/compare/v0.9.6...v0.10.0
 [0.9.6]: https://github.com/mitiok2002/clipper/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/mitiok2002/clipper/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/mitiok2002/clipper/compare/v0.9.3...v0.9.4

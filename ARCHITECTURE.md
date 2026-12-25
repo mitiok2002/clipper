@@ -11,21 +11,21 @@ macOS, Linux, Android, iOS).
 
 ### Key Features
 
-- **Decentralized P2P networking** using libp2p (no central server)
-- **Local network discovery** via mDNS
-- **Secure clipboard sync** with AES-256-GCM encryption
-- **PIN-based device pairing** for security
+- **Decentralized P2P networking** using `iroh` (QUIC + TLS 1.3) for direct LAN and internet sync (with encrypted relay fallback and optional `lan_only` mode)
+- **Local & remote discovery** via mDNS (`iroh-mdns-address-lookup`) on LAN and DNS-over-HTTPS (`dns_resolver`) for internet relay/address lookup
+- **Secure clipboard & file sync** with per-peer AES-256-GCM encryption on top of QUIC/TLS 1.3
+- **PIN & one-time invite-code pairing** (`CLP1-...`, 15-minute expiry) with X25519 ECDH
 - **Automatic clipboard synchronization** when devices are paired
-- **Auto-updates** via GitHub Releases (desktop only)
+- **Auto-updates** via GitHub Releases (desktop & Android)
 
 ### Technology Stack
 
 - **Backend**: Rust with Tauri v2
 - **Frontend**: TypeScript with Tailwind CSS v4
-- **Networking**: libp2p (mDNS, gossipsub, request-response)
+- **Networking**: `iroh` 1.6 (QUIC + TLS 1.3, `tls-ring` X25519) + `iroh-mdns-address-lookup` 0.6
 - **Encryption**: AES-256-GCM, SHA-256
 - **Key Exchange**: X25519 ECDH (Elliptic Curve Diffie-Hellman)
-- **Secure Storage**: Hardware-backed (TEE/Keychain) via decentsecret, with Argon2id PIN fallback
+- **Secure Storage**: Hardware-backed (TEE/Keychain) via `tauri-plugin-clipper-secret`, with Argon2id PIN fallback
 
 ---
 
@@ -98,11 +98,11 @@ decentpaste/
             ├── commands.rs       # Tauri command handlers
             ├── state.rs          # Application state
             ├── error.rs          # Error types
-            ├── network/          # libp2p networking
+            ├── network/          # iroh QUIC networking
             │   ├── mod.rs
-            │   ├── behaviour.rs  # Combined network behaviour
-            │   ├── protocol.rs   # Message types
-            │   ├── swarm.rs      # Network manager
+            │   ├── file_protocol.rs # File transfer framing (/clipper/file/1)
+            │   ├── protocol.rs   # Message types & invite payloads
+            │   ├── swarm.rs      # Network manager (iroh Endpoint + router)
             │   └── events.rs     # Network events
             ├── clipboard/        # Clipboard handling
             │   ├── mod.rs
@@ -158,17 +158,19 @@ flowchart TB
 
         ClipboardMon --> TauriClip["Tauri Clipboard Plugin"]
 
-        subgraph Swarm["libp2p Swarm"]
+        subgraph Swarm["iroh Endpoint (QUIC + TLS 1.3)"]
             mDNS["mDNS Discovery"]
-            Gossipsub["Gossipsub (Broadcast)"]
-            ReqRes["Request-Response (Pairing)"]
-            Identify["Identify"]
+            DoH["DoH / Relay (optional lan_only)"]
+            SyncALPN["/clipper/sync/1 (Targeted Sync)"]
+            PairALPN["/clipper/pair/1 (PIN Pairing)"]
+            InviteALPN["/clipper/invite/1 (Invite Codes)"]
+            FileALPN["/clipper/file/1 (File Transfers)"]
         end
 
         NetworkMgr --> Swarm
     end
 
-    Swarm <-->|"Local Network"| OtherDevices["Other Devices"]
+    Swarm <-->|"LAN / Direct P2P / Relay"| OtherDevices["Other Devices"]
 ```
 
 ---
@@ -177,38 +179,27 @@ flowchart TB
 
 ### 1. Network Layer (`src/network/`)
 
-#### `behaviour.rs` - DecentPasteBehaviour
+#### Transport & ALPN Protocols (`swarm.rs`, `file_protocol.rs`)
 
-Combined libp2p network behaviour with four sub-behaviours:
+Clipper uses **`iroh` 1.6** (QUIC + TLS 1.3 with `tls-ring` classical X25519 single-packet handshakes) with four dedicated ALPN protocols:
 
-- **mDNS**: Automatic local network peer discovery
-- **Gossipsub**: Pub/sub for broadcasting clipboard content to all paired peers
-- **Request-Response**: Point-to-point messaging for pairing protocol
-- **Identify**: Peer identification and metadata exchange
-
-```rust
-#[derive(NetworkBehaviour)]
-pub struct DecentPasteBehaviour {
-    pub mdns: mdns::tokio::Behaviour,
-    pub gossipsub: gossipsub::Behaviour,
-    pub request_response: request_response::Behaviour<DecentPasteCodec>,
-    pub identify: identify::Behaviour,
-}
-```
+- **`/clipper/sync/1` (`SYNC_ALPN`)**: Trusted-peer persistent channel for encrypted clipboard sync, heartbeats, and `DeviceAnnounce` updates. Uses **targeted per-peer delivery** rather than broadcast pub/sub, with prioritized outbound queues (`ctl_tx` for control/text messages ahead of `bulk_tx` for large screenshots/images).
+- **`/clipper/pair/1` (`PAIR_ALPN`)**: Point-to-point PIN pairing flow for nearby devices discovered via mDNS.
+- **`/clipper/invite/1` (`INVITE_ALPN`)**: One-time internet invite-code (`CLP1-...`, 32-byte host `EndpointId` + 16-byte random token, valid for 15 minutes) pairing across different networks.
+- **`/clipper/file/1` (`FILE_ALPN`)**: Dedicated chunked encrypted file-transfer streams so large transfers never stall clipboard sync.
 
 #### `swarm.rs` - NetworkManager
 
-Manages the libp2p swarm lifecycle:
+Manages the `iroh::Endpoint` lifecycle and connection routing:
 
-- Accepts a persisted keypair for consistent PeerId across restarts
-- Handles incoming network events (peer discovery, messages)
-- Processes commands from the main app (send clipboard, initiate pairing)
-- Maintains `ready_peers` set for message routing (peers subscribed to gossipsub)
-- Filters out already-paired peers from discovery events
-- **Gossipsub optimization**: Adds peers to explicit peer list on connection for immediate mesh inclusion
-- **Mobile support**: Handles `ReconnectPeers` command for app resume from background
-- **Device name tracking**: Stores current device name and announces it on new connections
-- **Peer refresh**: Re-emits discovered peers after unpairing so they can be paired again
+- Accepts a persisted 32-byte secret key for consistent `EndpointId` across restarts (legacy libp2p IDs are rejected by `is_valid_endpoint_id()`).
+- Configures `MdnsAddressLookup` (`service_name("clipper")`) via `iroh-mdns-address-lookup` for zero-config local discovery.
+- Configures `dns_resolver()` using **DNS-over-HTTPS** only (Cloudflare `1.1.1.1`/`1.0.0.1`, Google `8.8.8.8`/`8.8.4.4`, Quad9 `9.9.9.9`/`149.112.112.112`) with fallback disabled, avoiding ISP/router plain-DNS poisoning and Android system DNS quirks.
+- Supports **`lan_only`** mode: when enabled, builds the endpoint with `presets::Minimal` and `RelayMode::Disabled` so traffic never leaves LAN; when disabled (default), uses `presets::N0` for direct P2P hole-punching and encrypted QUIC relay fallback.
+- Classifies active connections into **`Lan`**, **`P2p`**, or **`Relay`** for live UI badges.
+- Keeps concurrent peer connections alive during simultaneous dials (`active_peers: HashMap<EndpointId, Vec<ActivePeer>>`).
+- Handles network-change notifications (`Wi-Fi ↔ LTE`), `ReconnectPeers` on mobile resume, and `trusted_peers` gating on `SYNC_ALPN` / `FILE_ALPN`.
+- Filters out already-paired peers from discovery events and re-emits discovered peers after unpairing so they can be paired again.
 
 #### `protocol.rs` - Message Types
 
@@ -223,9 +214,11 @@ pub enum ProtocolMessage {
 }
 ```
 
-The `DeviceAnnounce` message is broadcast via gossipsub when:
+The `DeviceAnnounce` message is sent over `ctl_tx` when:
 - Device name changes in settings
 - A new peer connects (to catch up peers that were offline)
+
+`protocol.rs` also defines the invite-code join request/response payloads exchanged over `INVITE_ALPN`.
 
 ### 2. Clipboard Layer (`src/clipboard/`)
 
@@ -326,7 +319,7 @@ Data operations:
 - `get_clipboard_history()` / `set_clipboard_history()`
 - `get_paired_peers()` / `set_paired_peers()`
 - `get_device_identity()` / `set_device_identity()`
-- `get_libp2p_keypair()` / `set_libp2p_keypair()`
+- `get_iroh_secret_key()` / `set_iroh_secret_key()`
 
 #### `storage.rs` - Secure Memory Types
 
@@ -423,14 +416,13 @@ pub struct AppSettings {
     pub auth_method: Option<String>,     // "pin" (stored for UI preference)
     pub hide_clipboard_content: bool,    // Privacy mode - mask content in UI
     pub auto_lock_minutes: u32,          // Auto-lock vault after inactivity (0 = never)
+    pub lan_only: bool,                  // Restrict networking to LAN (disable relay & public discovery)
 }
 ```
 
 **Mobile Background Behavior (Android & iOS):**
-- **Clipboard sync**: Only works when app is in foreground; connections drop when backgrounded
-- **Pairing requests**: Require the app to be open on both devices (no background notifications possible)
-
-Note: Both Android and iOS terminate network connections when the app is backgrounded. This is a fundamental platform limitation that cannot be worked around without a central relay server (which would defeat the decentralized architecture). When the app resumes, it automatically reconnects to peers.
+- **Incoming pairing notifications**: Android shows high-priority heads-up notifications when a pairing request arrives while backgrounded; desktop brings the main window to the front automatically.
+- **Clipboard sync**: Background reliability depends on OS restrictions and the Android Accessibility Service / foreground sync service. On resume, Clipper notifies `iroh` of network changes and automatically reconnects to paired peers.
 
 #### `peers.rs` - Types & Data Directory
 
@@ -441,7 +433,7 @@ Defines data structures and directory management:
 - `init_data_dir()` - Initialize app data directory via Tauri
 - `get_data_dir()` - Get path to app data directory
 
-**Note**: All sensitive data (paired peers, device identity, libp2p keypair) is stored exclusively in the encrypted vault (`vault.hold`). No plaintext JSON files are used for sensitive data.
+**Note**: All sensitive data (paired peers, device identity, network keypair) is stored exclusively in the encrypted vault (`vault.hold`). No plaintext JSON files are used for sensitive data.
 
 ### 6. Commands (`src/commands.rs`)
 
@@ -549,11 +541,11 @@ Single-file application with authentication and main views:
 
 ### Clipboard Sync Flow
 
-1. User copies text on Device A
+1. User copies text or image on Device A
 2. ClipboardMonitor detects change (hash ≠ last_hash), updates last_hash
 3. Content is encrypted separately for each paired peer
-4. Encrypted messages broadcast via gossipsub
-5. Device B receives message, verifies it's not from self (origin_device_id check)
+4. Encrypted messages are delivered directly to each target peer over `/clipper/sync/1` (control/text via `ctl_tx`, large images via `bulk_tx`)
+5. Device B receives message, verifies it's from a trusted paired peer and not from self (origin_device_id check)
 6. Device B decrypts with shared secret, verifies hash
 7. Device B's clipboard is updated, last_hash set to prevent echo
 
@@ -606,23 +598,16 @@ network traffic is captured, an attacker cannot derive the secret without a priv
 
 Device names are synchronized across peers through multiple channels:
 
-**At Startup:**
-- Device name is included in libp2p identify protocol's `agent_version` field
-- Format: `decentpaste/<version>/<device_name>`
-- Peers parsing identify can extract the custom device name
+**On Connection:**
+- Device name is announced in `iroh` address-lookup `UserData` (truncated safely) and exchanged via `DeviceAnnounce` over `ctl_tx`.
 
 **On Settings Change:**
-- When user changes device name in Settings, `update_settings` broadcasts a `DeviceAnnounce` message
-- All connected peers receive it via gossipsub and update their peer lists (both discovered and paired)
-- Peers also save the updated name to persistent storage
+- When user changes device name in Settings, `update_settings` sends a `DeviceAnnounce` message to connected peers.
+- Peers update their peer lists (both discovered and paired) and persist the updated name.
 
 **On New Connection:**
-- When a new peer connects, NetworkManager automatically broadcasts a `DeviceAnnounce` message
-- This handles the case where:
-  - Device A changes name while Device B is offline
-  - Device B comes back online and connects
-  - Device B immediately receives Device A's current name
-- Ensures devices always have the latest name without requiring app restart
+- When a new peer connects, NetworkManager automatically sends a `DeviceAnnounce` message on `ctl_tx`.
+- This ensures peers that were offline immediately receive the latest device name without restarting.
 
 ### Unpair → Rediscovery
 
@@ -776,7 +761,7 @@ git push origin main --tags
   - Paired peers with shared secrets
   - Clipboard history (if `keep_history` enabled)
   - Device identity (device_id, device_name, keys)
-  - libp2p Ed25519 keypair for consistent PeerId
+  - `iroh` Ed25519 secret key (32 bytes) for consistent `EndpointId` (legacy `libp2p_keypair` field retained for backward deserialization)
 
 **Auth-related:**
 - `auth-method.json` - Stores chosen auth method (SecureStorage or Pin)
@@ -811,13 +796,9 @@ yarn build
 
 ## Known Limitations & Future Work
 
-1. **Text-only clipboard**: Currently only supports text. Images/files could be added.
-2. **Local network only**: Uses mDNS, so devices must be on same network. Internet relay could be added.
-3. **Mobile clipboard (outgoing)**: On Android/iOS, automatic clipboard monitoring is not supported. Users must use the system share sheet from any app to share directly (via `tauri-plugin-decentshare` - works on both Android and iOS)
-4. **Mobile clipboard (incoming)**: Clipboard only syncs when the app is in foreground. Network connections drop when
-   the app is backgrounded (same behavior on both Android and iOS).
-5. **Device name in identify**: The identify protocol includes device name in `agent_version` field, which is
-   cosmetic (for human readability) but not ideal. Custom TXT records in mDNS would be better but more complex.
+1. **LAN vs. Internet mode**: By default (`lan_only = false`), `iroh` supports both direct LAN and internet sync via hole-punching or encrypted QUIC relay fallback. Enabling **Settings → Network → Local network only** (`lan_only = true`) restricts discovery and traffic strictly to local Wi-Fi.
+2. **One-time re-pairing from 0.9.x**: Switching from `libp2p` to `iroh` requires re-pairing devices once after upgrading from `0.9.x` (local history and settings are preserved).
+3. **Mobile clipboard (outgoing)**: On Android/iOS, automatic background clipboard monitoring is restricted by the OS; Android uses Accessibility Service when enabled, and the system share sheet (`tauri-plugin-clipper-share`) works everywhere.
 
 ---
 
@@ -825,21 +806,21 @@ yarn build
 
 ### Network Issues
 
-- Check that devices are on the same local network
-- Verify mDNS is not blocked by firewall
-- Check network status in app UI
+- Check whether **Settings → Network → Local network only** is enabled if devices are on different networks
+- On the same Wi-Fi, verify mDNS is not blocked by firewall or router AP isolation
+- Check the live connection badge (`LAN` / `P2P` / `Relay`) on paired device cards
 
 ### Pairing Issues
 
-- Ensure both devices have the app running
-- Verify PIN matches exactly on both devices
+- For nearby LAN pairing, ensure both devices have the app running on the same Wi-Fi and verify the 6-digit PIN matches
+- For cross-network pairing, generate a fresh `CLP1-...` invite code in **Devices → + Add → Create code** (codes expire after 15 minutes and are single-use)
 - Check for pairing timeout (5 minutes)
 
 ### Clipboard Not Syncing
 
-- Verify devices are paired (check Peers view)
+- Verify devices are paired (check Devices view)
 - Ensure Auto Sync is enabled on Dashboard (Home tab)
-- Check that content is text (images not supported)
+- Check that image compression / size limits (up to 12 MB) are not exceeded
 
 ---
 
@@ -847,14 +828,15 @@ yarn build
 
 ### Rust (Key Dependencies)
 
-- `tauri` v2 - Application framework
-- `libp2p` v0.56 - P2P networking
+- `tauri` v2.11 - Application framework
+- `iroh` v1.6 (`tls-ring`, `fast-apple-datapath`, `portmapper`, `metrics`) - QUIC + TLS 1.3 P2P networking
+- `iroh-mdns-address-lookup` v0.6 - Local mDNS peer discovery
 - `tauri-plugin-clipboard-manager` v2 - Cross-platform clipboard (including mobile)
 - `tauri-plugin-updater` v2 - Auto-updates for desktop
 - `tauri-plugin-process` v2 - App restart after update
 - `tauri-plugin-os` v2 - Platform/architecture detection for updater targets
-- `tauri-plugin-decentshare` (local) - Android/iOS share intent handling
-- `tauri-plugin-decentsecret` (local) - Hardware-backed secure storage
+- `tauri-plugin-clipper-share` (local) - Android/iOS share intent handling
+- `tauri-plugin-clipper-secret` (local) - Hardware-backed secure storage
 - `argon2` v0.5 - Argon2id key derivation (PIN fallback)
 - `aes-gcm` v0.10 - AES-256-GCM encryption
 - `x25519-dalek` v2 - X25519 ECDH key exchange
