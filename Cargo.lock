@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "clipper-app"
-version = "0.9.6"
+version = "0.10.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
