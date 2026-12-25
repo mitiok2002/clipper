@@ -1,17 +1,15 @@
-//! Direct file-transfer protocol between two paired devices.
+//! Direct file-transfer protocol between two paired devices over iroh QUIC streams.
 //!
 //! The sender offers a file, the receiver accepts (telling where to resume), asks to
 //! wait (it needs the user's confirmation) or declines. Chunks then travel as separate
-//! requests, each acknowledged, so a dropped connection loses at most the chunks in
-//! flight. Frames are `[u32 header length][JSON header][raw payload]`, so chunk bytes
-//! are not base64-encoded.
+//! bidirectional streams, each acknowledged, so a dropped connection loses at most the
+//! chunks in flight. Frames are `[u32 header length][JSON header][raw payload]`, so chunk
+//! bytes are not base64-encoded.
 
-use async_trait::async_trait;
-use futures::prelude::*;
-use libp2p::{request_response::Codec, StreamProtocol};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const FILE_PROTOCOL: &str = "/clipper/file/1.0.0";
+pub const FILE_ALPN: &[u8] = b"/clipper/file/1";
 
 /// Plain bytes per chunk (before encryption).
 pub const CHUNK_SIZE: u32 = 1024 * 1024;
@@ -64,18 +62,21 @@ pub enum FileResponse {
     Ok,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct FileCodec;
-
 async fn read_frame<T: AsyncRead + Unpin + Send>(io: &mut T) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     let mut buf = Vec::new();
     io.take(MAX_FRAME_BYTES + 1).read_to_end(&mut buf).await?;
     if buf.len() as u64 > MAX_FRAME_BYTES || buf.len() < 4 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad frame size"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bad frame size",
+        ));
     }
     let head_len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
     if head_len > MAX_HEADER_BYTES || 4 + head_len as usize > buf.len() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad header size"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bad header size",
+        ));
     }
     let payload = buf.split_off(4 + head_len as usize);
     buf.drain(..4);
@@ -87,90 +88,87 @@ async fn write_frame<T: AsyncWrite + Unpin + Send>(
     head: &[u8],
     payload: &[u8],
 ) -> std::io::Result<()> {
-    io.write_all(&(head.len() as u32).to_be_bytes()).await?;
+    let head_len = u32::try_from(head.len()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large")
+    })?;
+    if head_len > MAX_HEADER_BYTES || 4u64 + head.len() as u64 + payload.len() as u64 > MAX_FRAME_BYTES
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    io.write_all(&head_len.to_be_bytes()).await?;
     io.write_all(head).await?;
     io.write_all(payload).await?;
-    io.close().await
+    io.flush().await
 }
 
 fn invalid(e: serde_json::Error) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, e)
 }
 
-#[async_trait]
-impl Codec for FileCodec {
-    type Protocol = StreamProtocol;
-    type Request = FileRequest;
-    type Response = FileResponse;
+pub async fn read_file_request<T: AsyncRead + Unpin + Send>(
+    io: &mut T,
+) -> std::io::Result<FileRequest> {
+    let (head, payload) = read_frame(io).await?;
+    Ok(FileRequest {
+        head: serde_json::from_slice(&head).map_err(invalid)?,
+        payload,
+    })
+}
 
-    async fn read_request<T>(&mut self, _: &Self::Protocol, io: &mut T) -> std::io::Result<FileRequest>
-    where
-        T: AsyncRead + Unpin + Send,
-    {
-        let (head, payload) = read_frame(io).await?;
-        Ok(FileRequest {
-            head: serde_json::from_slice(&head).map_err(invalid)?,
-            payload,
-        })
-    }
+pub async fn read_file_response<T: AsyncRead + Unpin + Send>(
+    io: &mut T,
+) -> std::io::Result<FileResponse> {
+    let (head, _) = read_frame(io).await?;
+    serde_json::from_slice(&head).map_err(invalid)
+}
 
-    async fn read_response<T>(&mut self, _: &Self::Protocol, io: &mut T) -> std::io::Result<FileResponse>
-    where
-        T: AsyncRead + Unpin + Send,
-    {
-        let (head, _) = read_frame(io).await?;
-        serde_json::from_slice(&head).map_err(invalid)
-    }
+pub async fn write_file_request<T: AsyncWrite + Unpin + Send>(
+    io: &mut T,
+    req: &FileRequest,
+) -> std::io::Result<()> {
+    let head = serde_json::to_vec(&req.head).map_err(invalid)?;
+    write_frame(io, &head, &req.payload).await
+}
 
-    async fn write_request<T>(&mut self, _: &Self::Protocol, io: &mut T, req: FileRequest) -> std::io::Result<()>
-    where
-        T: AsyncWrite + Unpin + Send,
-    {
-        let head = serde_json::to_vec(&req.head).map_err(invalid)?;
-        write_frame(io, &head, &req.payload).await
-    }
-
-    async fn write_response<T>(&mut self, _: &Self::Protocol, io: &mut T, res: FileResponse) -> std::io::Result<()>
-    where
-        T: AsyncWrite + Unpin + Send,
-    {
-        let head = serde_json::to_vec(&res).map_err(invalid)?;
-        write_frame(io, &head, &[]).await
-    }
+pub async fn write_file_response<T: AsyncWrite + Unpin + Send>(
+    io: &mut T,
+    res: &FileResponse,
+) -> std::io::Result<()> {
+    let head = serde_json::to_vec(res).map_err(invalid)?;
+    write_frame(io, &head, &[]).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn frames_round_trip() {
-        futures::executor::block_on(async {
-            let mut codec = FileCodec;
-            let protocol = StreamProtocol::new(FILE_PROTOCOL);
-            let req = FileRequest {
-                head: FileRequestHead::Chunk { id: "x".into(), index: 7 },
-                payload: vec![1, 2, 3, 0, 255],
-            };
-            let mut wire = Vec::new();
-            codec.write_request(&protocol, &mut futures::io::Cursor::new(&mut wire), req).await.unwrap();
-            let back = codec
-                .read_request(&protocol, &mut futures::io::Cursor::new(wire))
-                .await
-                .unwrap();
-            assert!(matches!(back.head, FileRequestHead::Chunk { index: 7, .. }));
-            assert_eq!(back.payload, vec![1, 2, 3, 0, 255]);
+    #[tokio::test]
+    async fn frames_round_trip() {
+        let req = FileRequest {
+            head: FileRequestHead::Chunk {
+                id: "x".into(),
+                index: 7,
+            },
+            payload: vec![1, 2, 3, 0, 255],
+        };
+        let mut wire = Vec::new();
+        write_file_request(&mut wire, &req).await.unwrap();
+        let back = read_file_request(&mut std::io::Cursor::new(wire))
+            .await
+            .unwrap();
+        assert!(matches!(back.head, FileRequestHead::Chunk { index: 7, .. }));
+        assert_eq!(back.payload, vec![1, 2, 3, 0, 255]);
 
-            let mut wire = Vec::new();
-            codec
-                .write_response(&protocol, &mut futures::io::Cursor::new(&mut wire), FileResponse::Accept { next: 3 })
-                .await
-                .unwrap();
-            let back = codec
-                .read_response(&protocol, &mut futures::io::Cursor::new(wire))
-                .await
-                .unwrap();
-            assert_eq!(back, FileResponse::Accept { next: 3 });
-        });
+        let mut wire = Vec::new();
+        write_file_response(&mut wire, &FileResponse::Accept { next: 3 })
+            .await
+            .unwrap();
+        let back = read_file_response(&mut std::io::Cursor::new(wire))
+            .await
+            .unwrap();
+        assert_eq!(back, FileResponse::Accept { next: 3 });
     }
 }

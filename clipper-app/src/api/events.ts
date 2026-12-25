@@ -6,6 +6,7 @@ import type {
   ClipboardSendFailedPayload,
   DiscoveredPeer,
   FileRecipientPickerPayload,
+  LegacyPeersMigratedPayload,
   NetworkStatus,
   OnlinePeer,
   PairingCompletePayload,
@@ -211,4 +212,10 @@ export function onNavigate(callback: (view: string) => void): Promise<UnlistenFn
 
 export function onAccessibilityStatus(callback: (status: AccessibilityStatus) => void): Promise<UnlistenFn> {
   return listen<AccessibilityStatus>('accessibility-status', (e) => callback(e.payload));
+}
+
+export function onLegacyPeersMigrated(
+  callback: (payload: LegacyPeersMigratedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<LegacyPeersMigratedPayload>('legacy-peers-migrated', (e) => callback(e.payload));
 }

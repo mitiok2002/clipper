@@ -50,4 +50,8 @@
     <string name="file_saved_subtitle_no_peer">%1$s · %2$s</string>
     <string name="file_action_open">Open</string>
     <string name="file_action_downloads">Downloads</string>
+    <string name="pairing_channel">Pairing requests</string>
+    <string name="pairing_request_title">Pairing request</string>
+    <string name="pairing_request_text">%1$s wants to pair with this device. Tap to confirm.</string>
+    <string name="pairing_unknown_device">A device</string>
 </resources>

@@ -1,5 +1,12 @@
 import { store, type Toast, type UpdateState, type View } from './state/store';
-import { eventManager, onAccessibilityStatus, onNavigate, onUpdateProgress, type FileOfferPayload } from './api/events';
+import {
+  eventManager,
+  onAccessibilityStatus,
+  onLegacyPeersMigrated,
+  onNavigate,
+  onUpdateProgress,
+  type FileOfferPayload,
+} from './api/events';
 import * as commands from './api/commands';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -37,6 +44,7 @@ import type {
   ImageCompression,
   OnlinePeer,
   PairedPeer,
+  PeerConnectionType,
   ScreenLockMode,
   ScreenshotTarget,
   SecretStorageMethod,
@@ -111,6 +119,9 @@ class App {
   private fileRecipientPickerCleanup: (() => void) | null = null;
   private unpairConfirmCleanup: (() => void) | null = null;
   private releaseNotesModalCleanup: (() => void) | null = null;
+  private inviteCreateModalCleanup: (() => void) | null = null;
+  private inviteJoinModalCleanup: (() => void) | null = null;
+  private addDeviceModalCleanup: (() => void) | null = null;
   private copyResetTimers = new WeakMap<HTMLElement, number>();
   private pendingCopyPromote: { oldId: string; contentHash: string; oldTop: number | null; at: number } | null = null;
   private pairingModalCloseTimer: number | null = null;
@@ -248,6 +259,7 @@ class App {
           global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
           drop_window_enabled: settings.drop_window_enabled ?? true,
           drop_window_position: settings.drop_window_position || 'edge',
+          lan_only: settings.lan_only ?? false,
         };
         store.set('settings', normalizedSettings);
         setLanguage(normalizedSettings.language);
@@ -334,7 +346,10 @@ class App {
         document.getElementById('image-preview-lightbox') ||
         document.getElementById('file-recipient-picker-modal') ||
         document.getElementById('unpair-confirm-modal') ||
-        document.getElementById('release-notes-modal')
+        document.getElementById('release-notes-modal') ||
+        document.getElementById('invite-create-modal') ||
+        document.getElementById('invite-join-modal') ||
+        document.getElementById('add-device-modal')
       ) {
         return;
       }
@@ -504,7 +519,7 @@ class App {
           try {
             const sessionId = await commands.initiatePairing(peerId);
             store.update('activePairingSession', (s) => (s ? { ...s, session_id: sessionId } : null));
-            // Start a 30s timeout — if pairing hasn't progressed, show an error
+            // Start a 90s timeout — matching backend PAIR_REPLY_TIMEOUT
             if (this.pairingTimeout) clearTimeout(this.pairingTimeout);
             this.pairingTimeout = setTimeout(() => {
               const session = store.get('activePairingSession');
@@ -514,13 +529,30 @@ class App {
                 store.set('activePairingSession', null);
                 commands.cancelPairing(session.session_id).catch(() => {});
               }
-            }, 30000);
+            }, 90000);
           } catch (error) {
-            store.addToast(t('toast.pairingInitFailed', { error: getErrorMessage(error) }), 'error');
+            store.addToast(this.formatPairingError(error, 'toast.pairingInitFailed'), 'error');
             store.set('showPairingModal', false);
             store.set('activePairingSession', null);
           }
         }
+        return;
+      }
+
+      // Add device bottom sheet
+      if (target.closest('#btn-add-device')) {
+        this.showAddDeviceSheet();
+        return;
+      }
+
+      // Remote invite pairing buttons
+      if (target.closest('#btn-create-invite')) {
+        void this.showCreateInviteModal();
+        return;
+      }
+
+      if (target.closest('#btn-enter-invite')) {
+        this.showJoinInviteModal();
         return;
       }
 
@@ -571,7 +603,7 @@ class App {
       // Refresh peers button - syncs discovered devices from backend and reconnects paired peers
       if (target.closest('#btn-refresh-peers')) {
         const btn = target.closest('#btn-refresh-peers') as HTMLElement;
-        btn.innerHTML = icon('loader', 14, 'animate-spin');
+        btn.innerHTML = `${icon('loader', 13, 'animate-spin')}<span>${escapeHtml(t('peers.search'))}</span>`;
         btn.classList.add('pointer-events-none');
         try {
           const result = await commands.refreshDiscovery();
@@ -591,8 +623,10 @@ class App {
         } catch (error) {
           store.addToast(t('toast.refreshFailed', { error: getErrorMessage(error) }), 'error');
         } finally {
-          btn.innerHTML = icon('refreshCw', 14);
-          btn.classList.remove('pointer-events-none');
+          if (btn.isConnected) {
+            btn.innerHTML = `${icon('refreshCw', 13)}<span>${escapeHtml(t('peers.search'))}</span>`;
+            btn.classList.remove('pointer-events-none');
+          }
         }
         return;
       }
@@ -832,7 +866,7 @@ class App {
               store.set('pairingModalMode', 'confirm');
             }
           } catch (error) {
-            store.addToast(t('toast.acceptPairingFailed', { error: getErrorMessage(error) }), 'error');
+            store.addToast(this.formatPairingError(error, 'toast.acceptPairingFailed'), 'error');
             acceptBtn.disabled = false;
             acceptBtn.textContent = t('common.accept');
           } finally {
@@ -850,7 +884,7 @@ class App {
           try {
             await commands.respondToPairing(session.session_id, false);
           } catch (error) {
-            store.addToast(t('toast.rejectPairingFailed', { error: getErrorMessage(error) }), 'error');
+            store.addToast(this.formatPairingError(error, 'toast.rejectPairingFailed'), 'error');
           } finally {
             store.set('showPairingModal', false);
             store.set('activePairingSession', null);
@@ -873,7 +907,7 @@ class App {
               confirmBtn.textContent = t('common.confirm');
             }
           } catch (error) {
-            store.addToast(t('toast.confirmPairingFailed', { error: getErrorMessage(error) }), 'error');
+            store.addToast(this.formatPairingError(error, 'toast.confirmPairingFailed'), 'error');
             confirmBtn.disabled = false;
             confirmBtn.textContent = t('common.confirm');
           }
@@ -1533,6 +1567,21 @@ class App {
         return;
       }
 
+      // Local network only toggle
+      if (target.id === 'lan-only-toggle') {
+        const checked = (target as HTMLInputElement).checked;
+        const oldSettings = store.get('settings');
+        const settings = { ...oldSettings, lan_only: checked };
+        try {
+          await commands.updateSettings(settings);
+          store.set('settings', settings);
+        } catch (error) {
+          store.addToast(t('toast.updateSettingsFailed', { error: getErrorMessage(error) }), 'error');
+          (target as HTMLInputElement).checked = Boolean(oldSettings.lan_only);
+        }
+        return;
+      }
+
       // Autostart toggle (desktop only - launch at login)
       if (target.id === 'autostart-toggle') {
         const checked = (target as HTMLInputElement).checked;
@@ -1725,6 +1774,21 @@ class App {
           this.releaseNotesModalCleanup();
           dismissed = true;
         }
+      } else if (overlay.id === 'invite-create-modal') {
+        if (this.inviteCreateModalCleanup) {
+          this.inviteCreateModalCleanup();
+          dismissed = true;
+        }
+      } else if (overlay.id === 'invite-join-modal') {
+        if (overlay.dataset.submitting !== 'true' && this.inviteJoinModalCleanup) {
+          this.inviteJoinModalCleanup();
+          dismissed = true;
+        }
+      } else if (overlay.id === 'add-device-modal') {
+        if (this.addDeviceModalCleanup) {
+          this.addDeviceModalCleanup();
+          dismissed = true;
+        }
       } else if (overlay.id === 'reset-confirmation-modal') {
         this.closeResetConfirmation();
         dismissed = true;
@@ -1812,10 +1876,7 @@ class App {
     });
 
     eventManager.on('onlinePeersChanged', (peers) => {
-      store.set(
-        'onlinePeerIds',
-        peers.map((p) => p.peerId),
-      );
+      this.setOnlinePeers(peers);
     });
 
     eventManager.on('clipboardReceived', (entry) => {
@@ -1884,6 +1945,7 @@ class App {
 
     eventManager.on('pairingComplete', (payload) => {
       if (this.pairingTimeout) clearTimeout(this.pairingTimeout);
+      this.inviteCreateModalCleanup?.();
       store.set('showPairingModal', false);
       store.set('activePairingSession', null);
       store.addToast(t('toast.pairedWith', { device: payload.deviceName }), 'success');
@@ -1895,13 +1957,13 @@ class App {
 
     eventManager.on('pairingFailed', (payload) => {
       if (this.pairingTimeout) clearTimeout(this.pairingTimeout);
-      store.addToast(t('toast.pairingFailed', { error: payload.error }), 'error');
+      store.addToast(this.formatPairingError(payload.error, 'toast.pairingFailed'), 'error', 5000);
       store.set('showPairingModal', false);
       store.set('activePairingSession', null);
     });
 
     eventManager.on('networkError', (error) => {
-      store.addToast(t('toast.networkError', { error }), 'error');
+      store.addToast(t('toast.networkError', { error: getErrorMessage(error) }), 'error');
     });
 
     eventManager.on('clipboardSendFailed', (payload) => {
@@ -1954,6 +2016,14 @@ class App {
     // Handle Android accessibility service status updates from backend
     void onAccessibilityStatus((status) => {
       store.set('accessibilityStatus', status);
+    }).catch(console.error);
+
+    // Handle one-time legacy peer migration notice
+    void onLegacyPeersMigrated(({ count }) => {
+      if (count > 0) {
+        void this.loadPairedPeers();
+        store.addToast(t('toast.legacyPeersMigrated'), 'info', 8000);
+      }
     }).catch(console.error);
   }
 
@@ -2059,6 +2129,7 @@ class App {
         global_shortcut: settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT,
         drop_window_enabled: settings.drop_window_enabled ?? true,
         drop_window_position: settings.drop_window_position || 'edge',
+        lan_only: settings.lan_only ?? false,
       };
       store.set('deviceInfo', deviceInfo);
       store.set('settings', normalizedSettings);
@@ -2069,13 +2140,11 @@ class App {
       store.set('vaultAuthMethod', await commands.getVaultAuthMethod().catch(() => null));
       store.set('pairedPeers', pairedPeers);
       store.set('discoveredPeers', discoveredPeers);
-      store.set(
-        'onlinePeerIds',
-        onlinePeers.map((p) => p.peerId),
-      );
+      this.setOnlinePeers(onlinePeers);
       store.set('clipboardHistory', clipboardHistory);
       store.setActiveTransfers(activeTransfers);
       void this.refreshResolvedReceivedFilesDir();
+      void this.syncPendingPairingRequest();
     } catch (error) {
       console.error('Failed to load initial data:', error);
       store.addToast(t('toast.loadDataFailed'), 'error');
@@ -2084,13 +2153,69 @@ class App {
     }
   }
 
+  private formatPairingError(
+    error: unknown,
+    fallbackKey:
+      | 'toast.pairingInitFailed'
+      | 'toast.acceptPairingFailed'
+      | 'toast.rejectPairingFailed'
+      | 'toast.confirmPairingFailed'
+      | 'toast.pairingFailed',
+  ): string {
+    const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    const msg = getErrorMessage(error);
+    return raw && msg !== raw ? msg : t(fallbackKey, { error: msg });
+  }
+
+  private async syncPendingPairingRequest(): Promise<void> {
+    if (store.get('vaultStatus') !== 'Unlocked' || store.get('showPairingModal')) {
+      return;
+    }
+    try {
+      const sessions = await commands.getPairingSessions();
+      const timeOf = (ts: string) => Date.parse(ts) || 0;
+      const incoming = sessions
+        .filter((s) => !s.is_initiator && (s.state === 'Initiated' || s.state === 'AwaitingPinConfirmation'))
+        .sort((a, b) => timeOf(b.created_at) - timeOf(a.created_at))[0];
+      if (!incoming || store.get('vaultStatus') !== 'Unlocked' || store.get('showPairingModal')) {
+        return;
+      }
+      store.set('activePairingSession', incoming);
+      store.set('pairingModalMode', incoming.state === 'AwaitingPinConfirmation' ? 'confirm' : 'respond');
+      store.set('showPairingModal', true);
+    } catch {
+      // Non-fatal background sync
+    }
+  }
+
+  private setOnlinePeers(peers: OnlinePeer[]): void {
+    const ids: string[] = [];
+    const types: Record<string, PeerConnectionType> = {};
+    for (const peer of peers) {
+      ids.push(peer.peerId);
+      if (peer.connectionType === 'lan' || peer.connectionType === 'p2p' || peer.connectionType === 'relay') {
+        types[peer.peerId] = peer.connectionType;
+      }
+    }
+    const prevTypes = store.get('onlinePeerTypes');
+    const prevKeys = Object.keys(prevTypes);
+    const nextKeys = Object.keys(types);
+    const typesChanged = prevKeys.length !== nextKeys.length || nextKeys.some((k) => prevTypes[k] !== types[k]);
+    const prevIds = store.get('onlinePeerIds');
+    const idsChanged = prevIds.length !== ids.length || ids.some((id, idx) => prevIds[idx] !== id);
+
+    if (typesChanged) {
+      store.set('onlinePeerTypes', types);
+    }
+    if (idsChanged) {
+      store.set('onlinePeerIds', ids);
+    }
+  }
+
   private async refreshOnlinePeers(): Promise<void> {
     try {
       const peers = await commands.getOnlinePeers();
-      store.set(
-        'onlinePeerIds',
-        peers.map((p) => p.peerId),
-      );
+      this.setOnlinePeers(peers);
     } catch {
       // Non-fatal
     }
@@ -2132,6 +2257,7 @@ class App {
     store.subscribe('discoveredPeers', () => this.renderPeersList());
     store.subscribe('pairedPeers', () => this.renderPeersList());
     store.subscribe('onlinePeerIds', () => this.renderPeersList());
+    store.subscribe('onlinePeerTypes', () => this.renderPeersList());
     store.subscribe('clipboardHistory', () => this.renderClipboardHistory());
     store.subscribe('transfers', () => this.renderActiveTransfers());
     store.subscribe('updateState', () => this.updateUpdateUI());
@@ -2232,6 +2358,10 @@ class App {
       const screenLockPanel = document.getElementById('screen-lock-pin-panel');
       if (screenLockSelect && (!screenLockPanel || screenLockPanel.classList.contains('hidden'))) {
         screenLockSelect.value = settings.screen_lock_mode || 'off';
+      }
+      const lanOnlyToggle = document.getElementById('lan-only-toggle') as HTMLInputElement | null;
+      if (lanOnlyToggle) {
+        lanOnlyToggle.checked = Boolean(settings.lan_only);
       }
       this.syncShortcutUI(settings.global_shortcut ?? DEFAULT_GLOBAL_SHORTCUT);
     }
@@ -2484,6 +2614,424 @@ class App {
     sendBtn?.focus();
   }
 
+  private async copyTextToClipboard(text: string): Promise<boolean> {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback below for restricted WebViews
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+
+  private showAddDeviceSheet(): void {
+    this.addDeviceModalCleanup?.();
+    document.getElementById('add-device-modal')?.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'add-device-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'add-device-title');
+
+    modal.innerHTML = `
+      <div class="modal-content p-5 max-w-sm w-full">
+        <div class="flex items-center justify-between gap-3 mb-4">
+          <h3 id="add-device-title" class="text-base font-semibold text-white font-display truncate">${escapeHtml(t('peers.addDeviceTitle'))}</h3>
+          <button
+            type="button"
+            id="btn-add-device-close"
+            class="lightbox-close-icon shrink-0"
+            title="${escapeHtml(t('clipboard.closePreview'))}"
+            aria-label="${escapeHtml(t('clipboard.closePreview'))}"
+          >${icon('x', 16)}</button>
+        </div>
+        <div class="space-y-2.5">
+          <button type="button" id="btn-sheet-create-invite" class="card card-interactive w-full p-3 flex items-center gap-3 text-left cursor-pointer">
+            <div class="icon-container-teal shrink-0">
+              ${icon('qrCode', 16)}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium text-white truncate">${escapeHtml(t('peers.createCode'))}</p>
+              <p class="text-xs text-white/45 truncate">${escapeHtml(t('peers.createCodeHint'))}</p>
+            </div>
+            ${icon('chevronRight', 15, 'text-white/30 shrink-0')}
+          </button>
+          <button type="button" id="btn-sheet-enter-invite" class="card card-interactive w-full p-3 flex items-center gap-3 text-left cursor-pointer">
+            <div class="icon-container-orange shrink-0">
+              ${icon('key', 16)}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium text-white truncate">${escapeHtml(t('peers.enterCode'))}</p>
+              <p class="text-xs text-white/45 truncate">${escapeHtml(t('peers.enterCodeHint'))}</p>
+            </div>
+            ${icon('chevronRight', 15, 'text-white/30 shrink-0')}
+          </button>
+        </div>
+      </div>
+    `;
+
+    let closed = false;
+    const close = (immediate = false) => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
+      if (this.addDeviceModalCleanup === cleanup) {
+        this.addDeviceModalCleanup = null;
+      }
+      if (immediate) {
+        modal.remove();
+        return;
+      }
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
+    };
+    const cleanup = () => close(false);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close(false);
+      }
+    };
+
+    this.addDeviceModalCleanup = cleanup;
+    document.addEventListener('keydown', onKeyDown);
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        close(false);
+        return;
+      }
+      const target = e.target as HTMLElement;
+      if (target.closest('#btn-add-device-close')) {
+        close(false);
+        return;
+      }
+      if (target.closest('#btn-sheet-create-invite')) {
+        close(true);
+        void this.showCreateInviteModal();
+        return;
+      }
+      if (target.closest('#btn-sheet-enter-invite')) {
+        close(true);
+        this.showJoinInviteModal();
+      }
+    });
+
+    document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
+    modal.querySelector<HTMLButtonElement>('#btn-add-device-close')?.focus();
+  }
+
+  private async showCreateInviteModal(): Promise<void> {
+    this.inviteCreateModalCleanup?.();
+    this.inviteJoinModalCleanup?.();
+    document.getElementById('invite-create-modal')?.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'invite-create-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'invite-create-title');
+
+    modal.innerHTML = `
+      <div class="modal-content p-5 max-w-sm w-full">
+        <div class="flex items-center justify-between gap-3 mb-4">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="icon-container-teal shrink-0">
+              ${icon('link', 18)}
+            </div>
+            <div class="min-w-0">
+              <h3 id="invite-create-title" class="text-base font-semibold text-white font-display truncate">${escapeHtml(t('invite.title'))}</h3>
+              <p class="text-xs text-white/50">${escapeHtml(t('invite.createSubtitle'))}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="btn-invite-create-close"
+            class="lightbox-close-icon shrink-0"
+            title="${escapeHtml(t('clipboard.closePreview'))}"
+            aria-label="${escapeHtml(t('clipboard.closePreview'))}"
+          >${icon('x', 16)}</button>
+        </div>
+        <div id="invite-create-body" class="py-5 text-center">
+          <div class="inline-flex items-center justify-center text-teal-400 mb-2">
+            ${icon('loader', 24, 'animate-spin')}
+          </div>
+          <p class="text-xs text-white/50">${escapeHtml(t('invite.creating'))}</p>
+        </div>
+      </div>
+    `;
+
+    let closed = false;
+    let copyResetTimer: number | null = null;
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (copyResetTimer !== null) {
+        window.clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
+      document.removeEventListener('keydown', onKeyDown);
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
+      if (this.inviteCreateModalCleanup === close) {
+        this.inviteCreateModalCleanup = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    };
+
+    this.inviteCreateModalCleanup = close;
+    document.addEventListener('keydown', onKeyDown);
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        close();
+        return;
+      }
+      const target = e.target as HTMLElement;
+      if (target.closest('#btn-invite-create-close') || target.closest('#btn-invite-create-done')) {
+        close();
+      }
+    });
+
+    document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
+    modal.querySelector<HTMLButtonElement>('#btn-invite-create-close')?.focus();
+
+    const bodyEl = modal.querySelector<HTMLElement>('#invite-create-body');
+    try {
+      const code = await commands.createPairingInvite();
+      if (closed || !bodyEl) return;
+
+      bodyEl.className = 'space-y-3';
+      bodyEl.innerHTML = `
+        <div class="invite-code-box" tabindex="0">${escapeHtml(code)}</div>
+        <p class="text-xs text-white/40 text-center">${escapeHtml(t('invite.validHint'))}</p>
+        <div class="flex gap-2.5 pt-1">
+          <button type="button" id="btn-invite-copy-code" class="btn-primary copy-btn flex-1 py-2.5">
+            ${icon('copy', 15)}
+            <span>${escapeHtml(t('invite.copyCode'))}</span>
+          </button>
+          <button type="button" id="btn-invite-create-done" class="btn-secondary py-2.5 px-4">
+            ${escapeHtml(t('clipboard.closePreview'))}
+          </button>
+        </div>
+      `;
+
+      const copyBtn = bodyEl.querySelector<HTMLButtonElement>('#btn-invite-copy-code');
+      copyBtn?.addEventListener('click', async () => {
+        const copied = await this.copyTextToClipboard(code);
+        if (!copied) {
+          store.addToast(t('error.unexpected'), 'error');
+          return;
+        }
+        store.addToast(t('invite.codeCopied'), 'success');
+        copyBtn.innerHTML = `${icon('check', 15)}<span>${escapeHtml(t('invite.codeCopied'))}</span>`;
+        copyBtn.classList.add('copied');
+        if (copyResetTimer !== null) {
+          window.clearTimeout(copyResetTimer);
+        }
+        copyResetTimer = window.setTimeout(() => {
+          if (!closed && copyBtn.isConnected) {
+            copyBtn.innerHTML = `${icon('copy', 15)}<span>${escapeHtml(t('invite.copyCode'))}</span>`;
+            copyBtn.classList.remove('copied');
+          }
+        }, 1200);
+      });
+      copyBtn?.focus();
+    } catch (error) {
+      if (closed || !bodyEl) return;
+      bodyEl.className = 'space-y-4';
+      bodyEl.innerHTML = `
+        <p class="text-xs text-red-400 text-center leading-relaxed">${escapeHtml(getErrorMessage(error))}</p>
+        <button type="button" id="btn-invite-create-done" class="btn-secondary w-full py-2.5">
+          ${escapeHtml(t('clipboard.closePreview'))}
+        </button>
+      `;
+    }
+  }
+
+  private showJoinInviteModal(): void {
+    this.inviteJoinModalCleanup?.();
+    this.inviteCreateModalCleanup?.();
+    document.getElementById('invite-join-modal')?.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'invite-join-modal';
+    modal.className = 'fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'invite-join-title');
+
+    modal.innerHTML = `
+      <div class="modal-content p-5 max-w-sm w-full">
+        <div class="flex items-center gap-3 mb-4">
+          <div class="icon-container-teal shrink-0">
+            ${icon('key', 18)}
+          </div>
+          <div class="min-w-0 flex-1">
+            <h3 id="invite-join-title" class="text-base font-semibold text-white font-display truncate">${escapeHtml(t('peers.enterCode'))}</h3>
+            <p class="text-xs text-white/50">${escapeHtml(t('invite.enterSubtitle'))}</p>
+          </div>
+        </div>
+        <div class="space-y-2 mb-4">
+          <input
+            type="text"
+            id="invite-code-input"
+            placeholder="CLP1-..."
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            enterkeyhint="go"
+            class="input w-full font-mono text-xs"
+            style="padding: 0.75rem 0.875rem;"
+          />
+          <p id="invite-join-error" class="text-xs text-red-400 hidden"></p>
+        </div>
+        <div class="flex gap-3">
+          <button type="button" id="btn-invite-join-cancel" class="btn-secondary flex-1 py-2.5">${escapeHtml(t('common.cancel'))}</button>
+          <button type="button" id="btn-invite-join-submit" class="btn-primary flex-1 py-2.5">${escapeHtml(t('invite.connect'))}</button>
+        </div>
+      </div>
+    `;
+
+    const inputEl = modal.querySelector<HTMLInputElement>('#invite-code-input');
+    const errorEl = modal.querySelector<HTMLElement>('#invite-join-error');
+    const cancelBtn = modal.querySelector<HTMLButtonElement>('#btn-invite-join-cancel');
+    const submitBtn = modal.querySelector<HTMLButtonElement>('#btn-invite-join-submit');
+
+    let closed = false;
+    let submitting = false;
+
+    const close = (force = false) => {
+      if (closed || (submitting && !force)) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
+      modal.classList.add('modal-closing');
+      modal.classList.remove('modal-open');
+      window.setTimeout(() => modal.remove(), 180);
+      if (this.inviteJoinModalCleanup === forceClose) {
+        this.inviteJoinModalCleanup = null;
+      }
+    };
+    const forceClose = () => close(true);
+
+    const setError = (msg: string) => {
+      if (!errorEl) return;
+      errorEl.textContent = msg;
+      errorEl.classList.toggle('hidden', msg.length === 0);
+    };
+
+    const submit = async () => {
+      if (closed || submitting) return;
+      const code = inputEl?.value.trim() || '';
+      if (!code) {
+        setError(t('invite.codeRequired'));
+        inputEl?.focus();
+        return;
+      }
+
+      setError('');
+      submitting = true;
+      modal.dataset.submitting = 'true';
+      if (inputEl) inputEl.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = `${icon('loader', 15, 'animate-spin')}<span>${escapeHtml(t('invite.connecting'))}</span>`;
+      }
+
+      try {
+        const peer = await commands.joinPairingInvite(code);
+        await this.loadPairedPeers();
+        store.addToast(
+          peer.device_name ? t('toast.pairedWith', { device: peer.device_name }) : t('invite.devicePaired'),
+          'success',
+        );
+        forceClose();
+      } catch (error) {
+        if (closed) return;
+        submitting = false;
+        delete modal.dataset.submitting;
+        if (inputEl) {
+          inputEl.disabled = false;
+          inputEl.focus();
+        }
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = t('invite.connect');
+        }
+        setError(getErrorMessage(error));
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        close();
+      }
+    };
+
+    this.inviteJoinModalCleanup = forceClose;
+    document.addEventListener('keydown', onKeyDown);
+
+    inputEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void submit();
+      }
+    });
+    cancelBtn?.addEventListener('click', () => close());
+    submitBtn?.addEventListener('click', () => void submit());
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        close();
+      }
+    });
+
+    document.body.appendChild(modal);
+    requestAnimationFrame(() => {
+      if (!closed) modal.classList.add('modal-open');
+    });
+    inputEl?.focus();
+  }
+
   private showUnpairConfirmation(peer: PairedPeer, isOnline: boolean): void {
     this.unpairConfirmCleanup?.();
     document.getElementById('unpair-confirm-modal')?.remove();
@@ -2705,11 +3253,15 @@ class App {
       this.fileRecipientPickerCleanup?.();
       this.unpairConfirmCleanup?.();
       this.releaseNotesModalCleanup?.();
+      this.inviteCreateModalCleanup?.();
+      this.inviteJoinModalCleanup?.();
+      this.addDeviceModalCleanup?.();
     }
 
     // Preserve .modal-open state across full re-renders so open modals don't re-animate
     const pairingWasOpen =
-      state.showPairingModal && !!document.querySelector('#pairing-modal .modal-overlay.modal-open:not(.modal-closing)');
+      state.showPairingModal &&
+      !!document.querySelector('#pairing-modal .modal-overlay.modal-open:not(.modal-closing)');
     const clearHistoryWasOpen =
       state.showClearHistoryConfirm &&
       !!document.querySelector('#clear-history-modal .modal-overlay.modal-open:not(.modal-closing)');
@@ -3033,46 +3585,131 @@ class App {
     const onlineCount = sortedPairedPeers.filter((p) => onlineSet.has(p.peer_id)).length;
     const discoveredPeers = state.discoveredPeers.filter((d) => !pairedPeers.some((p) => p.peer_id === d.peer_id));
 
+    if (pairedPeers.length === 0) {
+      return `
+        <div class="p-4 h-full overflow-y-auto overscroll-y-contain">
+          <!-- Nearby on Wi-Fi -->
+          <div>
+            <div class="flex items-center gap-2 mb-3">
+              <div class="icon-container-teal shrink-0" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
+                ${icon('wifi', 12)}
+              </div>
+              <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${escapeHtml(t('peers.nearbyWifi'))}</h2>
+              <button
+                type="button"
+                id="btn-refresh-peers"
+                class="peers-search-btn ml-auto shrink-0"
+                title="${escapeHtml(t('common.refresh'))}"
+              >
+                ${icon('refreshCw', 13)}
+                <span>${escapeHtml(t('peers.search'))}</span>
+              </button>
+            </div>
+            ${
+              discoveredPeers.length > 0
+                ? `<p class="text-xs text-white/40 mb-2">${escapeHtml(t('peers.keepOpenHint'))}</p>
+            <div id="discovered-peers" class="space-y-2">
+              ${discoveredPeers.map((peer) => this.renderDiscoveredPeer(peer)).join('')}
+            </div>`
+                : `<div id="discovered-peers" class="card px-3.5 py-3 flex items-center gap-2.5 text-xs text-white/50">
+              ${icon('wifi', 14, 'text-teal-400 shrink-0')}
+              <span>${escapeHtml(t('peers.searchingNearby'))}</span>
+            </div>`
+            }
+          </div>
+
+          <!-- Remote Invite Pairing -->
+          <div class="peers-remote-divider mt-5 pt-4">
+            <p class="text-xs text-white/45 mb-2.5">${escapeHtml(t('peers.remoteHint'))}</p>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                id="btn-create-invite"
+                class="btn-secondary flex-1"
+                style="padding: 0.625rem 0.875rem; font-size: 0.8125rem;"
+              >
+                ${icon('qrCode', 14)}
+                <span>${escapeHtml(t('peers.createCode'))}</span>
+              </button>
+              <button
+                type="button"
+                id="btn-enter-invite"
+                class="btn-secondary flex-1"
+                style="padding: 0.625rem 0.875rem; font-size: 0.8125rem;"
+              >
+                ${icon('key', 14)}
+                <span>${escapeHtml(t('peers.enterCode'))}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="p-4 h-full overflow-y-auto overscroll-y-contain">
         <!-- Paired Devices -->
-        <div class="mb-6">
+        <div>
           <div class="flex items-center gap-2 mb-3">
-            <div class="icon-container-green" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
-              ${icon('link', 12)}
-            </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.pairedDevices')}</h2>
-            ${
-              pairedPeers.length > 0
-                ? `<span class="peer-status-pill ${onlineCount > 0 ? 'peer-status-pill-online' : 'peer-status-pill-offline'} ml-auto">
-                    <span class="peer-status-dot ${onlineCount > 0 ? 'peer-status-dot-online' : 'peer-status-dot-offline'}"></span>
-                    <span class="tabular-nums">${t('peers.onlineCount', { online: onlineCount, total: pairedPeers.length })}</span>
-                  </span>`
-                : `<span class="text-xs text-white/30 ml-auto tabular-nums">0</span>`
-            }
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${escapeHtml(t('peers.pairedDevices'))}</h2>
+            <span
+              class="peer-status-pill ${onlineCount > 0 ? 'peer-status-pill-online' : 'peer-status-pill-offline'} shrink-0"
+              title="${escapeHtml(t('peers.onlineCount', { online: onlineCount, total: pairedPeers.length }))}"
+            >
+              <span class="peer-status-dot ${onlineCount > 0 ? 'peer-status-dot-online' : 'peer-status-dot-offline'}"></span>
+              <span class="tabular-nums">${escapeHtml(t('peers.onlineRatio', { online: onlineCount, total: pairedPeers.length }))}</span>
+            </span>
+            <button type="button" id="btn-add-device" class="peer-add-btn ml-auto shrink-0">
+              ${icon('plus', 13)}
+              <span>${escapeHtml(t('peers.add'))}</span>
+            </button>
           </div>
           <div id="paired-peers" class="space-y-2">
-            ${sortedPairedPeers.length > 0 ? sortedPairedPeers.map((peer) => this.renderPairedPeer(peer, onlineSet.has(peer.peer_id))).join('') : this.renderEmptyState(t('peers.noPairedTitle'), t('peers.noPairedSubtitle'))}
+            ${sortedPairedPeers.map((peer) => this.renderPairedPeer(peer, onlineSet.has(peer.peer_id))).join('')}
           </div>
         </div>
 
-        <!-- Discovered Devices -->
-        <div>
+        <!-- Nearby on Wi-Fi -->
+        ${
+          discoveredPeers.length > 0
+            ? `<div class="mt-5">
           <div class="flex items-center gap-2 mb-3">
-            <div class="icon-container-orange" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
+            <div class="icon-container-orange shrink-0" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
               ${icon('wifi', 12)}
             </div>
-            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('peers.discoveredDevices')}</h2>
-            <span class="text-xs text-white/30 ml-auto mr-2 tabular-nums">${discoveredPeers.length}</span>
-            <button id="btn-refresh-peers" class="p-1.5 rounded-lg text-white/40 hover:text-teal-400 hover:bg-teal-500/10 transition-colors" title="${t('common.refresh')}">
-              ${icon('refreshCw', 14)}
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${escapeHtml(t('peers.nearbyWifi'))}</h2>
+            <span class="text-xs text-white/30 tabular-nums">${discoveredPeers.length}</span>
+            <button
+              type="button"
+              id="btn-refresh-peers"
+              class="peers-search-btn ml-auto shrink-0"
+              title="${escapeHtml(t('common.refresh'))}"
+            >
+              ${icon('refreshCw', 13)}
+              <span>${escapeHtml(t('peers.search'))}</span>
             </button>
           </div>
-          ${discoveredPeers.length > 0 ? `<p class="text-xs text-white/40 mb-2">${t('peers.keepOpenHint')}</p>` : ''}
+          <p class="text-xs text-white/40 mb-2">${escapeHtml(t('peers.keepOpenHint'))}</p>
           <div id="discovered-peers" class="space-y-2">
-            ${discoveredPeers.length > 0 ? discoveredPeers.map((peer) => this.renderDiscoveredPeer(peer)).join('') : this.renderEmptyState(t('peers.noDevicesTitle'), t('peers.noDevicesSubtitle'))}
+            ${discoveredPeers.map((peer) => this.renderDiscoveredPeer(peer)).join('')}
           </div>
-        </div>
+        </div>`
+            : `<div class="card px-3.5 py-2.5 flex items-center justify-between gap-2 mt-4">
+          <div class="flex items-center gap-2 text-xs text-white/50 min-w-0">
+            ${icon('wifi', 14, 'shrink-0')}
+            <span class="truncate">${escapeHtml(t('peers.noNewDevicesNearby'))}</span>
+          </div>
+          <button
+            type="button"
+            id="btn-refresh-peers"
+            class="peers-search-btn peers-search-btn-accent shrink-0"
+            title="${escapeHtml(t('common.refresh'))}"
+          >
+            ${icon('refreshCw', 13)}
+            <span>${escapeHtml(t('peers.search'))}</span>
+          </button>
+        </div>`
+        }
       </div>
     `;
   }
@@ -3316,6 +3953,30 @@ class App {
             }`
                 : ''
             }
+          </div>
+        </div>
+
+        <!-- Network -->
+        <div class="mb-6">
+          <div class="flex items-center gap-2 mb-3">
+            <div class="icon-container-teal" style="width: 1.5rem; height: 1.5rem; border-radius: 0.5rem;">
+              ${icon('wifi', 12)}
+            </div>
+            <h2 class="text-sm font-semibold text-white/80 tracking-tight font-display">${t('settings.network')}</h2>
+          </div>
+          <div class="card overflow-hidden">
+            <label class="flex items-center justify-between p-4 gap-3 cursor-pointer hover:bg-white/[0.02] transition-colors">
+              <div class="flex-1 min-w-0">
+                <span class="text-sm text-white/70 block">${t('settings.lanOnly')}</span>
+                <span class="text-xs text-white/40">${t('settings.lanOnlyHint')}</span>
+              </div>
+              <input
+                type="checkbox"
+                id="lan-only-toggle"
+                ${settings.lan_only ? 'checked' : ''}
+                class="checkbox"
+              />
+            </label>
           </div>
         </div>
 
@@ -4430,8 +5091,16 @@ class App {
     `;
   }
 
+  private renderTransportBadge(connectionType?: PeerConnectionType): string {
+    if (!connectionType) return '';
+    const label = t(`peers.transport.${connectionType}`);
+    const title = t(`peers.transport.${connectionType}Title`);
+    return `<span class="peer-transport-badge peer-transport-badge--${connectionType}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+  }
+
   private renderPairedPeer(peer: PairedPeer, isOnline: boolean): string {
     const safeName = escapeHtml(peer.device_name);
+    const connectionType = isOnline ? store.get('onlinePeerTypes')[peer.peer_id] : undefined;
 
     return `
       <div class="card p-3 flex items-center justify-between gap-2 ${isOnline ? 'peer-card-online' : 'peer-card-offline'}">
@@ -4443,7 +5112,7 @@ class App {
             <p class="text-sm font-medium truncate ${isOnline ? 'text-white' : 'text-white/60'}">${safeName}</p>
             ${
               isOnline
-                ? `<p class="inline-flex items-center gap-1.5 text-xs font-medium peer-status-text-online mt-0.5"><span class="peer-status-dot peer-status-dot-online"></span><span>${t('peers.statusOnline')}</span></p>`
+                ? `<div class="flex items-center flex-wrap gap-1.5 mt-0.5"><p class="inline-flex items-center gap-1.5 text-xs font-medium peer-status-text-online"><span class="peer-status-dot peer-status-dot-online"></span><span>${t('peers.statusOnline')}</span></p>${this.renderTransportBadge(connectionType)}</div>`
                 : `<p class="inline-flex items-center gap-1.5 text-xs peer-status-text-offline mt-0.5"><span class="peer-status-dot peer-status-dot-offline"></span><span>${t('peers.statusOffline')}</span></p>`
             }
           </div>
@@ -4464,34 +5133,22 @@ class App {
   private renderDiscoveredPeer(peer: DiscoveredPeer): string {
     const safeName = peer.device_name ? escapeHtml(peer.device_name) : t('peers.unknownDevice');
     return `
-      <div class="card p-3 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="icon-container-orange">
+      <div class="card p-3 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="icon-container-orange shrink-0">
             ${icon('smartphone', 18)}
           </div>
-          <div>
-            <p class="text-sm font-medium text-white">${safeName}</p>
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-white truncate">${safeName}</p>
             <p class="text-xs text-white/40 tabular-nums">${t('peers.discoveredTime', { time: formatTime(peer.discovered_at) })}</p>
           </div>
         </div>
         <button
           data-pair="${peer.peer_id}"
-          class="btn-primary text-xs px-4 py-1.5"
+          class="btn-primary text-xs px-4 py-1.5 shrink-0"
         >
           ${t('common.pair')}
         </button>
-      </div>
-    `;
-  }
-
-  private renderEmptyState(title: string, subtitle: string): string {
-    return `
-      <div class="empty-state text-center py-12">
-        <div class="empty-state-icon">
-          ${icon('clipboard', 28, 'text-white/25')}
-        </div>
-        <p class="text-white/60 text-sm font-semibold tracking-tight">${title}</p>
-        <p class="text-white/35 text-xs mt-1.5">${subtitle}</p>
       </div>
     `;
   }
@@ -4854,8 +5511,7 @@ class App {
           this.pairingModalCloseTimer = null;
         }
         const wasOpen =
-          !modal.classList.contains('hidden') &&
-          !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
+          !modal.classList.contains('hidden') && !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
         modal.className = '';
         modal.innerHTML = this.renderPairingModalContent(wasOpen);
         if (!wasOpen) {
@@ -4904,8 +5560,7 @@ class App {
         this.clearHistoryModalCloseTimer = null;
       }
       const wasOpen =
-        !modal.classList.contains('hidden') &&
-        !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
+        !modal.classList.contains('hidden') && !!modal.querySelector('.modal-overlay.modal-open:not(.modal-closing)');
       modal.className = '';
       modal.innerHTML = this.renderClearHistoryConfirmModal(wasOpen);
       if (!wasOpen) {
@@ -5192,6 +5847,7 @@ class App {
         void this.refreshAccessibilityStatus();
         if (store.get('vaultStatus') === 'Unlocked') {
           void this.refreshActiveTransfers();
+          void this.syncPendingPairingRequest();
         }
       }
     });

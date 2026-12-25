@@ -185,8 +185,19 @@ pub async fn remove_paired_peer(
         let mut peers = state.paired_peers.write().await;
         peers.retain(|p| p.peer_id != peer_id);
     }
+    state.ready_peers.write().await.remove(&peer_id);
+    state.peer_connection_types.write().await.remove(&peer_id);
     // Flush-on-write: persist immediately to prevent data loss
     state.flush_paired_peers().await?;
+
+    // Revoke trust and drop active iroh connections immediately
+    if let Some(tx) = state.network_command_tx.read().await.as_ref() {
+        let _ = tx
+            .send(NetworkCommand::RemoveTrustedPeer {
+                peer_id: peer_id.clone(),
+            })
+            .await;
+    }
 
     // Emit directly using the info we have from the paired peer
     // This ensures the peer appears in discovered list with correct device name
@@ -225,6 +236,20 @@ pub async fn initiate_pairing(state: State<'_, AppState>, peer_id: String) -> Re
         return Err(ClipperError::AlreadyPaired(peer_id));
     }
 
+    // Ensure networking is up before registering a pairing session
+    let tx = state
+        .network_command_tx
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| ClipperError::Network("NETWORK_NOT_RUNNING".into()))?;
+
+    // Send pairing request through network
+    let device_identity = state.device_identity.read().await;
+    let identity = device_identity
+        .as_ref()
+        .ok_or(ClipperError::NotInitialized)?;
+
     // Capture peer addresses NOW before mDNS can expire during pairing flow
     let peer_addresses = {
         let discovered = state.discovered_peers.read().await;
@@ -240,33 +265,28 @@ pub async fn initiate_pairing(state: State<'_, AppState>, peer_id: String) -> Re
     let session = PairingSession::new(session_id.clone(), peer_id.clone(), true)
         .with_peer_addresses(peer_addresses);
 
-    let mut sessions = state.pairing_sessions.write().await;
-    sessions.push(session);
-
-    // Send pairing request through network
-    let device_identity = state.device_identity.read().await;
-    if let Some(ref identity) = *device_identity {
-        let tx = state.network_command_tx.read().await;
-        if let Some(tx) = tx.as_ref() {
-            let request = crate::network::PairingRequest {
-                session_id: session_id.clone(), // Include session_id so responder uses the same one
-                device_name: identity.device_name.clone(),
-                device_id: identity.device_id.clone(),
-                public_key: identity.public_key.clone(),
-            };
-
-            let message = crate::network::ProtocolMessage::Pairing(
-                crate::network::protocol::PairingMessage::Request(request),
-            );
-
-            tx.send(NetworkCommand::SendPairingRequest {
-                peer_id,
-                message: message.to_bytes().unwrap_or_default(),
-            })
-            .await
-            .map_err(|_| ClipperError::ChannelSend)?;
-        }
+    {
+        let mut sessions = state.pairing_sessions.write().await;
+        sessions.push(session);
     }
+
+    let request = crate::network::PairingRequest {
+        session_id: session_id.clone(), // Include session_id so responder uses the same one
+        device_name: identity.device_name.clone(),
+        device_id: identity.device_id.clone(),
+        public_key: identity.public_key.clone(),
+    };
+
+    let message = crate::network::ProtocolMessage::Pairing(
+        crate::network::protocol::PairingMessage::Request(request),
+    );
+
+    tx.send(NetworkCommand::SendPairingRequest {
+        peer_id,
+        message: message.to_bytes().unwrap_or_default(),
+    })
+    .await
+    .map_err(|_| ClipperError::ChannelSend)?;
 
     Ok(session_id)
 }
@@ -286,6 +306,8 @@ pub async fn respond_to_pairing(
         if let Some(session) = sessions.iter_mut().find(|s| s.session_id == session_id) {
             // Guard against duplicate calls - if already processed, return existing PIN
             if session.state == PairingState::AwaitingPinConfirmation {
+                #[cfg(target_os = "android")]
+                crate::android_bridge::cancel_pairing_notification(&session_id);
                 tracing::debug!("respond_to_pairing called again for already-accepted session, returning existing PIN");
                 return Ok(session.pin.clone());
             }
@@ -321,6 +343,9 @@ pub async fn respond_to_pairing(
             return Err(ClipperError::Pairing("Session not found".into()));
         }
     }
+
+    #[cfg(target_os = "android")]
+    crate::android_bridge::cancel_pairing_notification(&session_id);
 
     // Send the response via network (outside the lock)
     let tx = state.network_command_tx.read().await;
@@ -439,9 +464,149 @@ pub async fn confirm_pairing(
 
 #[tauri::command]
 pub async fn cancel_pairing(state: State<'_, AppState>, session_id: String) -> Result<()> {
-    let mut sessions = state.pairing_sessions.write().await;
-    sessions.retain(|s| s.session_id != session_id);
+    let peer_id = {
+        let mut sessions = state.pairing_sessions.write().await;
+        let peer_id = sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .map(|s| s.peer_id.clone());
+        sessions.retain(|s| s.session_id != session_id);
+        peer_id
+    };
+    #[cfg(target_os = "android")]
+    crate::android_bridge::cancel_pairing_notification(&session_id);
+    if let Some(peer_id) = peer_id {
+        if let Some(tx) = state.network_command_tx.read().await.as_ref() {
+            let _ = tx
+                .send(NetworkCommand::CancelPairing {
+                    peer_id,
+                    session_id,
+                })
+                .await;
+        }
+    }
     Ok(())
+}
+
+/// Generate a single-use internet invite code (`CLP1-...`) valid for 15 minutes.
+#[tauri::command]
+pub async fn create_pairing_invite(state: State<'_, AppState>) -> Result<String> {
+    let tx = state
+        .network_command_tx
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| ClipperError::Network("NETWORK_NOT_RUNNING".into()))?;
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    tx.send(NetworkCommand::CreatePairingInvite { reply })
+        .await
+        .map_err(|_| ClipperError::ChannelSend)?;
+    rx.await
+        .map_err(|_| ClipperError::ChannelReceive)?
+        .map_err(ClipperError::Pairing)
+}
+
+/// Pair with a remote device using a one-time `CLP1-...` invite code over iroh.
+#[tauri::command]
+pub async fn join_pairing_invite(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<PairedPeer> {
+    use chrono::Utc;
+
+    let (host_id, token) =
+        crate::network::decode_invite_code(&code).map_err(ClipperError::InvalidInput)?;
+    let host_peer_id = host_id.to_string();
+
+    if let Some(ref local_id) = *state.endpoint_id.read().await {
+        if local_id == &host_peer_id {
+            return Err(ClipperError::InvalidInput("INVITE_SELF".into()));
+        }
+    }
+    if state.is_peer_paired(&host_peer_id).await {
+        return Err(ClipperError::AlreadyPaired(host_peer_id));
+    }
+
+    let (device_name, public_key, private_key) = {
+        let id = state.device_identity.read().await;
+        let identity = id.as_ref().ok_or(ClipperError::NotInitialized)?;
+        let privkey = identity
+            .private_key
+            .clone()
+            .ok_or(ClipperError::NotInitialized)?;
+        (
+            identity.device_name.clone(),
+            identity.public_key.clone(),
+            privkey,
+        )
+    };
+
+    let tx = state
+        .network_command_tx
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| ClipperError::Network("NETWORK_NOT_RUNNING".into()))?;
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    tx.send(NetworkCommand::JoinPairingInvite {
+        host_id,
+        token,
+        device_name,
+        public_key,
+        reply,
+    })
+    .await
+    .map_err(|_| ClipperError::ChannelSend)?;
+
+    let resp = rx
+        .await
+        .map_err(|_| ClipperError::ChannelReceive)?
+        .map_err(ClipperError::Pairing)?;
+
+    if resp.public_key.len() != 32 {
+        return Err(ClipperError::Pairing("INVITE_CORRUPTED".into()));
+    }
+    let shared_secret = crate::security::derive_shared_secret(&private_key, &resp.public_key)?;
+    let host_name = if resp.device_name.trim().is_empty() {
+        "Unknown Device".to_string()
+    } else {
+        resp.device_name.trim().to_string()
+    };
+
+    let paired_peer = PairedPeer {
+        peer_id: host_peer_id.clone(),
+        device_name: host_name.clone(),
+        shared_secret,
+        paired_at: Utc::now(),
+        last_seen: Some(Utc::now()),
+        last_known_addresses: Vec::new(),
+    };
+
+    {
+        let mut peers = state.paired_peers.write().await;
+        if let Some(existing) = peers.iter_mut().find(|p| p.peer_id == host_peer_id) {
+            *existing = paired_peer.clone();
+        } else {
+            peers.push(paired_peer.clone());
+        }
+    }
+    state.flush_paired_peers().await?;
+
+    {
+        let mut discovered = state.discovered_peers.write().await;
+        discovered.retain(|p| p.peer_id != host_peer_id);
+    }
+
+    let _ = tx
+        .send(NetworkCommand::AddTrustedPeer {
+            peer_id: host_peer_id.clone(),
+        })
+        .await;
+
+    crate::tray::refresh_tray_global();
+    crate::notify_online_peers_changed(&state).await;
+
+    Ok(paired_peer)
 }
 
 // Clipboard operations
@@ -598,6 +763,7 @@ pub async fn update_settings(
         old_limit,
         old_keep_history,
         old_keep_history_images,
+        old_lan_only,
     ) = {
         let current = state.settings.read().await;
         (
@@ -609,11 +775,13 @@ pub async fn update_settings(
             current.clipboard_history_limit,
             current.keep_history,
             current.keep_history_images,
+            current.lan_only,
         )
     };
     settings.screen_lock_mode = old_lock_mode;
     settings.screen_lock_pin_hash = old_pin_hash;
     let name_changed = old_device_name != settings.device_name;
+    let lan_only_changed = old_lan_only != settings.lan_only;
 
     if settings.global_shortcut != old_shortcut {
         if let Err(e) = crate::apply_global_shortcut(&app_handle, &settings.global_shortcut) {
@@ -714,6 +882,30 @@ pub async fn update_settings(
         }
     }
 
+    if lan_only_changed {
+        let running_tx = state.network_command_tx.write().await.take();
+        if let Some(tx) = running_tx {
+            info!(
+                "lan_only changed ({} -> {}); restarting network services",
+                old_lan_only, settings.lan_only
+            );
+            let _ = tx.send(NetworkCommand::Shutdown).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some(monitor) = state.clipboard_monitor.write().await.take() {
+                monitor.stop().await;
+            }
+            state.clipboard_tx.write().await.take();
+            state.ready_peers.write().await.clear();
+            state.peer_connection_types.write().await.clear();
+            *state.endpoint_id.write().await = None;
+            crate::mark_services_stopped();
+            crate::notify_online_peers_changed(&state).await;
+            if let Err(e) = crate::start_network_services().await {
+                tracing::error!("Failed to restart network services after lan_only change: {}", e);
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -727,9 +919,10 @@ pub async fn get_device_info(state: State<'_, AppState>) -> Result<DeviceInfo> {
         #[cfg(not(target_os = "android"))]
         let live_updates_supported = false;
 
+        let peer_id = state.endpoint_id.read().await.clone();
         Ok(DeviceInfo {
             device_id: id.device_id.clone(),
-            peer_id: None, // Will be set from network
+            peer_id,
             live_updates_supported,
         })
     } else {
@@ -844,8 +1037,8 @@ pub async fn setup_vault_with_device_key(
 
     let identity = crate::security::generate_device_identity(&device_name);
     manager.set_device_identity(&identity)?;
-    let keypair = libp2p::identity::Keypair::generate_ed25519();
-    manager.set_libp2p_keypair(&keypair)?;
+    let secret_key = iroh::SecretKey::generate().to_bytes();
+    manager.set_iroh_secret_key(secret_key)?;
     manager.flush()?;
     save_auth_method(AuthMethod::Device)?;
 
@@ -889,9 +1082,9 @@ pub async fn setup_vault_with_secure_storage(
     let identity = crate::security::generate_device_identity(&device_name);
     manager.set_device_identity(&identity)?;
 
-    // Generate and store libp2p keypair
-    let keypair = libp2p::identity::Keypair::generate_ed25519();
-    manager.set_libp2p_keypair(&keypair)?;
+    // Generate and store iroh secret key
+    let secret_key = iroh::SecretKey::generate().to_bytes();
+    manager.set_iroh_secret_key(secret_key)?;
 
     // Flush to ensure data is persisted
     manager.flush()?;
@@ -967,9 +1160,9 @@ pub async fn setup_vault_with_pin(
     let identity = crate::security::generate_device_identity(&device_name);
     manager.set_device_identity(&identity)?;
 
-    // Generate and store libp2p keypair
-    let keypair = libp2p::identity::Keypair::generate_ed25519();
-    manager.set_libp2p_keypair(&keypair)?;
+    // Generate and store iroh secret key
+    let secret_key = iroh::SecretKey::generate().to_bytes();
+    manager.set_iroh_secret_key(secret_key)?;
 
     // Flush to ensure data is persisted
     manager.flush()?;
@@ -1058,9 +1251,9 @@ pub async fn setup_vault_with_secure_storage_and_pin(
     let identity = crate::security::generate_device_identity(&device_name);
     manager.set_device_identity(&identity)?;
 
-    // Generate and store libp2p keypair
-    let keypair = libp2p::identity::Keypair::generate_ed25519();
-    manager.set_libp2p_keypair(&keypair)?;
+    // Generate and store iroh secret key
+    let secret_key = iroh::SecretKey::generate().to_bytes();
+    manager.set_iroh_secret_key(secret_key)?;
 
     // Flush to ensure data is persisted
     manager.flush()?;
@@ -1249,18 +1442,47 @@ async fn open_with_auth(
 
 /// Loads an opened vault into app state, starts network/clipboard services and
 /// tells the window. Used by `unlock_vault` and by the unlock at launch.
-pub(crate) async fn finish_unlock(state: &AppState, manager: VaultManager) {
+pub(crate) async fn finish_unlock(state: &AppState, mut manager: VaultManager) {
+    if let Ok(None) = manager.get_iroh_secret_key() {
+        info!("Migrating vault: generating fresh iroh secret key");
+        let secret_key = iroh::SecretKey::generate().to_bytes();
+        if let Err(e) = manager.set_iroh_secret_key(secret_key) {
+            warn!("Failed to store migrated iroh secret key: {}", e);
+        } else if let Err(e) = manager.flush() {
+            warn!("Failed to flush migrated iroh secret key: {}", e);
+        }
+    }
     if let Ok(Some(identity)) = manager.get_device_identity() {
         *state.device_identity.write().await = Some(identity);
     }
+    let mut pruned_legacy_count = 0usize;
     if let Ok(peers) = manager.get_paired_peers() {
-        *state.paired_peers.write().await = peers;
+        let before = peers.len();
+        let valid: Vec<PairedPeer> = peers
+            .into_iter()
+            .filter(|p| crate::network::is_valid_endpoint_id(&p.peer_id))
+            .collect();
+        pruned_legacy_count = before - valid.len();
+        *state.paired_peers.write().await = valid;
     }
     if let Ok(history) = manager.get_clipboard_history() {
         *state.clipboard_history.write().await = history;
     }
     *state.vault_manager.write().await = Some(manager);
     *state.vault_status.write().await = VaultStatus::Unlocked;
+    if pruned_legacy_count > 0 {
+        info!(
+            "Pruned {} legacy libp2p paired peer(s) during iroh migration",
+            pruned_legacy_count
+        );
+        if let Err(e) = state.flush_paired_peers().await {
+            warn!("Failed to flush paired peers after legacy migration: {}", e);
+        }
+        crate::sync_core::emit(
+            "legacy-peers-migrated",
+            serde_json::json!({ "count": pruned_legacy_count }),
+        );
+    }
     state.reconcile_persisted_images().await;
 
     // Start network and clipboard services BEFORE emitting the event
@@ -1471,6 +1693,9 @@ pub async fn reset_vault(app_handle: AppHandle, state: State<'_, AppState>) -> R
         let mut paired_peers = state.paired_peers.write().await;
         paired_peers.clear();
     }
+    state.ready_peers.write().await.clear();
+    state.peer_connection_types.write().await.clear();
+    *state.endpoint_id.write().await = None;
     {
         let mut clipboard_history = state.clipboard_history.write().await;
         clipboard_history.clear();
@@ -1584,24 +1809,19 @@ pub async fn ensure_connected(state: &AppState, timeout: Duration) -> Connection
         return get_connection_summary(state).await;
     }
 
-    // Collect addresses for reconnection, preferring fresh mDNS-discovered addresses
-    // over stale vault addresses (which may be outdated after peer restart)
+    // Collect all disconnected paired peers (iroh dials by EndpointId via mDNS/n0/relay)
     let addresses: Vec<(String, Vec<String>)> = {
         let discovered = state.discovered_peers.read().await;
         to_dial
             .iter()
-            .filter_map(|p| {
+            .map(|p| {
                 let fresh_addrs = discovered
                     .iter()
                     .find(|d| d.peer_id == p.peer_id)
                     .map(|d| d.addresses.clone())
                     .filter(|a| !a.is_empty());
                 let addrs = fresh_addrs.unwrap_or_else(|| p.last_known_addresses.clone());
-                if addrs.is_empty() {
-                    None
-                } else {
-                    Some((p.peer_id.clone(), addrs))
-                }
+                (p.peer_id.clone(), addrs)
             })
             .collect()
     };
@@ -1830,9 +2050,13 @@ async fn share_clipboard_content(
 
             // Send via network
             if let Some(tx) = tx.as_ref() {
-                tx.send(NetworkCommand::BroadcastClipboard { message: msg })
-                    .await
-                    .map_err(|_| ClipperError::ChannelSend)?;
+                tx.send(NetworkCommand::SendClipboard {
+                    peer_id: peer.peer_id.clone(),
+                    message: msg.clone(),
+                })
+                .await
+                .map_err(|_| ClipperError::ChannelSend)?;
+                state.store_buffered_message(&peer.peer_id, msg).await;
                 broadcast_count += 1;
             }
         }

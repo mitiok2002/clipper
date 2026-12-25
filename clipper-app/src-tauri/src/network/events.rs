@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 
 use super::protocol::{ClipboardMessage, MessageHash, PairingRequest};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerConnectionType {
+    Lan,
+    P2p,
+    Relay,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum NetworkStatus {
     Disconnected,
@@ -51,6 +59,11 @@ pub enum NetworkEvent {
     /// A peer is no longer ready to receive broadcast messages
     PeerNotReady {
         peer_id: String,
+    },
+    /// A peer's active transport path type changed (lan / p2p / relay)
+    PeerConnectionTypeChanged {
+        peer_id: String,
+        connection_type: PeerConnectionType,
     },
 
     // Pairing events

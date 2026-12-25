@@ -676,6 +676,138 @@ button.card:active:not(:disabled) {
   color: rgba(255, 255, 255, 0.45);
 }
 
+.peer-transport-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.4rem;
+  border-radius: 9999px;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.peer-transport-badge--lan {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.28);
+  color: #2dd4bf;
+}
+
+.peer-transport-badge--p2p {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.28);
+  color: #38bdf8;
+}
+
+.peer-transport-badge--relay {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.28);
+  color: #fbbf24;
+}
+
+.peer-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.3125rem 0.7rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  background: rgba(20, 184, 166, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  color: #2dd4bf;
+  cursor: pointer;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .peer-add-btn:hover {
+    background: rgba(20, 184, 166, 0.22);
+    border-color: rgba(45, 212, 191, 0.42);
+    color: #5eead4;
+  }
+}
+
+.peer-add-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.peers-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.28rem 0.625rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .peers-search-btn:hover {
+    background: rgba(20, 184, 166, 0.12);
+    border-color: rgba(45, 212, 191, 0.28);
+    color: #2dd4bf;
+  }
+}
+
+.peers-search-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.peers-search-btn-accent {
+  background: rgba(20, 184, 166, 0.1);
+  border-color: rgba(45, 212, 191, 0.22);
+  color: #2dd4bf;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .peers-search-btn-accent:hover {
+    background: rgba(20, 184, 166, 0.18);
+    border-color: rgba(45, 212, 191, 0.36);
+    color: #5eead4;
+  }
+}
+
+.peers-remote-divider {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.invite-code-box {
+  width: 100%;
+  padding: 0.875rem 1rem;
+  background: rgba(20, 184, 166, 0.07);
+  border: 1px solid rgba(20, 184, 166, 0.28);
+  border-radius: 0.875rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  color: #5eead4;
+  text-align: center;
+  word-break: break-all;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
 /* =============================================================================
    PIN Display (matching website style)
    ============================================================================= */
@@ -1574,6 +1706,9 @@ nav,
 [role='radio'],
 label,
 .peer-status-pill,
+.peer-transport-badge,
+.peer-add-btn,
+.peers-search-btn,
 .shortcut-kbd,
 .no-select {
   user-select: none;
@@ -2105,6 +2240,76 @@ label,
   color: #64748b;
 }
 
+:root[data-theme='light'] .peer-transport-badge--lan {
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.25);
+  color: #0d9488;
+}
+
+:root[data-theme='light'] .peer-transport-badge--p2p {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.25);
+  color: #0284c7;
+}
+
+:root[data-theme='light'] .peer-transport-badge--relay {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.25);
+  color: #b45309;
+}
+
+:root[data-theme='light'] .peer-add-btn {
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.26);
+  color: #0d9488;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme='light'] .peer-add-btn:hover {
+    background: rgba(13, 148, 136, 0.16);
+    border-color: rgba(13, 148, 136, 0.4);
+    color: #0f766e;
+  }
+}
+
+:root[data-theme='light'] .peers-search-btn {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #475569;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme='light'] .peers-search-btn:hover {
+    background: rgba(13, 148, 136, 0.1);
+    border-color: rgba(13, 148, 136, 0.26);
+    color: #0d9488;
+  }
+}
+
+:root[data-theme='light'] .peers-search-btn-accent {
+  background: rgba(13, 148, 136, 0.08);
+  border-color: rgba(13, 148, 136, 0.24);
+  color: #0d9488;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-theme='light'] .peers-search-btn-accent:hover {
+    background: rgba(13, 148, 136, 0.14);
+    border-color: rgba(13, 148, 136, 0.36);
+    color: #0f766e;
+  }
+}
+
+:root[data-theme='light'] .peers-remote-divider {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .invite-code-box {
+  background: rgba(13, 148, 136, 0.06);
+  border-color: rgba(13, 148, 136, 0.25);
+  color: #0f766e;
+}
+
 :root[data-theme='light'] .btn-danger-solid {
   color: #ffffff;
 }
@@ -2606,6 +2811,8 @@ label,
   .btn-ghost,
   .btn-danger,
   .btn-danger-solid,
+  .peer-add-btn,
+  .peers-search-btn,
   .nav-item,
   .theme-switcher-btn,
   .clipboard-thumb-btn,
@@ -2632,6 +2839,8 @@ label,
   .btn-ghost:active:not(:disabled),
   .btn-danger:active:not(:disabled),
   .btn-danger-solid:active:not(:disabled),
+  .peer-add-btn:active:not(:disabled),
+  .peers-search-btn:active:not(:disabled),
   .nav-item:active:not(:disabled),
   .theme-switcher-btn:active:not(:disabled),
   .clipboard-thumb-btn:active:not(:disabled),

@@ -67,6 +67,7 @@ class ClipperSyncService : Service() {
         private const val OFFER_NOTIFICATION_ID = 1002
         private const val TRANSFER_NOTIFICATION_ID = 1003
         private const val FILE_SAVED_NOTIFICATION_ID = 1004
+        private const val PAIRING_NOTIFICATION_ID = 1005
         private const val SOCKET_NAME = "clipper.sock"
         const val ACTION_STOP = "io.github.mitiok2002.clipper.STOP_SYNC"
         private const val ACTION_OFFER_REPLY = "io.github.mitiok2002.clipper.OFFER_REPLY"
@@ -76,6 +77,7 @@ class ClipperSyncService : Service() {
         private const val EXTRA_TRANSFER_ID = "transfer_id"
         private const val EXTRA_TRANSFER_TAG = "transfer_tag"
         private const val FILES_CHANNEL_ID = "clipper_files"
+        private const val PAIRING_CHANNEL_ID = "clipper_pairing"
         private const val TRANSFER_CHANNEL_ID = "clipper_transfer"
         private const val TRANSFER_LIVE_CHANNEL_ID = "clipper_transfer_live"
         private const val TRANSFER_NOTIFY_MIN_BYTES = 1L * 1024 * 1024
@@ -419,6 +421,16 @@ class ClipperSyncService : Service() {
                 msg.optLong("size"),
                 msg.optString("from"),
             )
+            "pairingrequest" -> showPairingRequestNotification(
+                msg.optString("sessionId"),
+                msg.optString("deviceName"),
+            )
+            "pairingcancel" -> {
+                val sessionId = msg.optString("sessionId")
+                if (sessionId.isNotEmpty()) {
+                    getSystemService(NotificationManager::class.java).cancel(sessionId, PAIRING_NOTIFICATION_ID)
+                }
+            }
             "progress" -> handleTransferProgress(
                 id = msg.optString("id"),
                 name = msg.optString("name"),
@@ -1085,11 +1097,45 @@ class ClipperSyncService : Service() {
         }
     }
 
+    /** Shows a heads-up notification when another device asks to pair while the UI isn't ready. */
+    private fun showPairingRequestNotification(sessionId: String, deviceName: String) {
+        if (sessionId.isEmpty()) return
+        val nm = NotificationManagerCompat.from(this)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openIntent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            sessionId.hashCode(),
+            openIntent,
+            flags,
+        )
+        val displayName = deviceName.ifBlank { getString(R.string.pairing_unknown_device) }
+        val notification = NotificationCompat.Builder(this, PAIRING_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.pairing_request_title))
+            .setContentText(getString(R.string.pairing_request_text, displayName))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setAutoCancel(true)
+            .setTimeoutAfter(90_000L)
+            .setContentIntent(openPendingIntent)
+            .build()
+        try {
+            nm.notify(sessionId, PAIRING_NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cannot show pairing request notification: notifications are off", e)
+        }
+    }
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(FILES_CHANNEL_ID, getString(R.string.files_channel), NotificationManager.IMPORTANCE_HIGH),
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(PAIRING_CHANNEL_ID, getString(R.string.pairing_channel), NotificationManager.IMPORTANCE_HIGH),
         )
         val transferChannel = NotificationChannel(
             TRANSFER_CHANNEL_ID,

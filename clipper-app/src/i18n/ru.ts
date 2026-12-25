@@ -70,6 +70,25 @@ export const ru: Record<TranslationKey, string> = {
 
   // Errors
   'error.unexpected': 'Непредвиденная ошибка',
+  'error.timeout': 'Время ожидания истекло. Попробуйте ещё раз.',
+  'error.pairUnreachable': 'Не удалось подключиться к устройству. Проверьте, что Clipper запущен и устройства в сети.',
+  'error.pairTimeout': 'Устройство не ответило вовремя. Откройте Clipper на втором устройстве и попробуйте снова.',
+  'error.pairConnectionLost': 'Связь прервалась во время сопряжения. Попробуйте ещё раз.',
+  'error.pairRejected': 'Запрос на сопряжение отклонён на другом устройстве.',
+  'error.pairCancelled': 'Сопряжение отменено.',
+  'error.pairSessionExpired': 'Запрос на сопряжение устарел. Попробуйте связать устройства заново.',
+  'error.pairAlreadyPaired': 'Это устройство уже связано.',
+  'error.inviteInvalidFormat':
+    'Неверный код приглашения. Проверьте, что код скопирован полностью (начинается с CLP1-).',
+  'error.inviteExpired': 'Код приглашения недействителен или уже использован. Создайте новый код.',
+  'error.inviteSelf': 'Нельзя связать устройство с самим собой — введите этот код на другом устройстве.',
+  'error.inviteUnreachable':
+    'Не удалось подключиться по коду. Проверьте, что Clipper открыт на втором устройстве и есть доступ в сеть.',
+  'error.inviteTimeout':
+    'Второе устройство не ответило вовремя. Проверьте, что Clipper открыт на нём, и попробуйте снова.',
+  'error.networkNotRunning': 'Сетевая служба ещё запускается. Подождите пару секунд и попробуйте снова.',
+  'error.invalidPin': 'Неверный PIN-код.',
+  'error.vaultLocked': 'Сначала разблокируйте Clipper.',
 
   // Dashboard
   'dashboard.autoSync': 'Авто',
@@ -97,13 +116,36 @@ export const ru: Record<TranslationKey, string> = {
   'clearHistory.confirm': 'Очистить всё',
 
   // Peers view
-  'peers.pairedDevices': 'Связано',
+  'peers.pairedDevices': 'Связанные',
   'peers.onlineCount': '{online} из {total} в сети',
-  'peers.noPairedTitle': 'Ничего не связано',
-  'peers.noPairedSubtitle': 'Свяжите устройство',
+  'peers.onlineRatio': '{online}/{total}',
   'peers.pairedLabel': 'Связанное устройство',
   'peers.statusOnline': 'Подключено',
   'peers.statusOffline': 'Не в сети',
+  'peers.transport.lan': 'LAN',
+  'peers.transport.p2p': 'P2P',
+  'peers.transport.relay': 'Relay',
+  'peers.transport.lanTitle': 'Прямое подключение по локальному Wi-Fi',
+  'peers.transport.p2pTitle': 'Прямое P2P-подключение через интернет',
+  'peers.transport.relayTitle': 'Подключение через зашифрованный ретранслятор',
+  'peers.add': 'Добавить',
+  'peers.addDeviceTitle': 'Добавить устройство',
+  'peers.createCode': 'Создать код',
+  'peers.createCodeHint': 'Показать одноразовый код на 15 мин',
+  'peers.enterCode': 'Ввести код',
+  'peers.enterCodeHint': 'Вставить CLP1-... с другого устройства',
+  'peers.remoteHint': 'Устройство в другой сети или через VPN?',
+  'invite.title': 'Код приглашения',
+  'invite.createSubtitle': 'Передайте этот одноразовый код на другое устройство',
+  'invite.validHint': 'Действует 15 мин · одноразовый',
+  'invite.copyCode': 'Копировать код',
+  'invite.codeCopied': 'Код скопирован',
+  'invite.creating': 'Создание кода...',
+  'invite.enterSubtitle': 'Введите код с другого устройства',
+  'invite.connect': 'Подключить',
+  'invite.connecting': 'Подключение...',
+  'invite.codeRequired': 'Введите код приглашения',
+  'invite.devicePaired': 'Устройство привязано',
   'peers.unpairTooltip': 'Отвязать устройство',
   'peers.unpairConfirmTitle': 'Отвязать {device}?',
   'peers.unpairConfirmStatusOnline': 'Сейчас подключено',
@@ -111,10 +153,11 @@ export const ru: Record<TranslationKey, string> = {
   'peers.unpairConfirmMessage':
     'Устройство перестанет синхронизировать буфер обмена и файлы. Чтобы подключить его снова, потребуется заново выполнить сопряжение.',
   'peers.unpairConfirmButton': 'Отвязать',
-  'peers.discoveredDevices': 'Найденные устройства',
+  'peers.nearbyWifi': 'Рядом в Wi-Fi',
+  'peers.search': 'Поиск',
   'peers.keepOpenHint': 'Держите приложение открытым на обоих устройствах для сопряжения',
-  'peers.noDevicesTitle': 'Устройства не найдены',
-  'peers.noDevicesSubtitle': 'Поиск в локальной сети...',
+  'peers.noNewDevicesNearby': 'Новых устройств рядом нет',
+  'peers.searchingNearby': 'Поиск устройств в Wi-Fi…',
   'peers.unknownDevice': 'Неизвестное устройство',
   'peers.discoveredTime': 'Найдено: {time}',
 
@@ -128,7 +171,7 @@ export const ru: Record<TranslationKey, string> = {
   'pairing.inProgressTitle': 'Сопряжение...',
   'pairing.waitingForDevice': 'Ожидание ответа от {device}',
   'pairing.deviceFallback': 'устройства',
-  'pairing.keepOpenModalHint': 'Убедитесь, что приложение открыто на втором устройстве',
+  'pairing.keepOpenModalHint': 'Подтвердите запрос в уведомлении или откройте Clipper на втором устройстве',
 
   // Settings
   'settings.device': 'Устройство',
@@ -136,6 +179,9 @@ export const ru: Record<TranslationKey, string> = {
   'settings.filesAndScreenshots': 'Файлы и скриншоты',
   'settings.files': 'Файлы',
   'settings.history': 'История',
+  'settings.network': 'Сеть',
+  'settings.lanOnly': 'Только локальная сеть',
+  'settings.lanOnlyHint': 'Отключить синхронизацию через интернет и работать только в одном Wi-Fi',
   'settings.historyLimit': 'Лимит',
   'settings.keepHistory': 'Сохранять историю',
   'settings.keepHistoryHint': 'Хранить в зашифрованном хранилище',
@@ -389,6 +435,8 @@ export const ru: Record<TranslationKey, string> = {
   'toast.loadPartialFailed': 'Не удалось загрузить некоторые данные',
   'toast.loadDataFailed': 'Не удалось загрузить данные приложения',
   'toast.windowAutoLocked': 'Окно заблокировано. Синхронизация продолжается',
+  'toast.legacyPeersMigrated':
+    'Список устройств сброшен при переходе на новый транспорт с поддержкой интернета. Привяжите устройства заново один раз.',
 
   // App updates
   'update.checkButton': 'Проверить обновления',

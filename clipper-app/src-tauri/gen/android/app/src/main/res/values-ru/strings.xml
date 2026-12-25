@@ -50,4 +50,8 @@
     <string name="file_saved_subtitle_no_peer">%1$s · %2$s</string>
     <string name="file_action_open">Открыть</string>
     <string name="file_action_downloads">Загрузки</string>
+    <string name="pairing_channel">Запросы на сопряжение</string>
+    <string name="pairing_request_title">Запрос на сопряжение</string>
+    <string name="pairing_request_text">%1$s хочет связаться с этим устройством. Нажмите, чтобы подтвердить.</string>
+    <string name="pairing_unknown_device">Устройство</string>
 </resources>

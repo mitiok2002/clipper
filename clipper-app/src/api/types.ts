@@ -22,9 +22,16 @@ export interface ConnectedPeer {
   connected_at: string;
 }
 
+export type PeerConnectionType = 'lan' | 'p2p' | 'relay';
+
 export interface OnlinePeer {
   peerId: string;
   deviceName: string;
+  connectionType?: PeerConnectionType | null;
+}
+
+export interface LegacyPeersMigratedPayload {
+  count: number;
 }
 
 export interface FileRecipientPickerPayload {
@@ -180,6 +187,8 @@ export interface AppSettings {
   drop_window_enabled: boolean;
   /** Where the floating file drop window appears (desktop) */
   drop_window_position: DropWindowPosition;
+  /** Disable internet relay and sync only within the same Wi-Fi network */
+  lan_only: boolean;
 }
 
 // Device info
